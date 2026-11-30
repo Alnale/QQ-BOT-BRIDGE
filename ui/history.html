@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https:; media-src https:; base-uri 'none'; form-action 'none'">
+  <title>会话上下文</title>
+  <style>/*STYLE*/</style>
+</head>
+<body>
+  <header class="context-header">
+    <div class="context-title">
+      <h1 id="chat-name">会话上下文</h1>
+      <span id="chat-meta"></span>
+    </div>
+    <div class="context-actions">
+      <select id="engine" class="model-select" aria-label="上下文来源">
+        <option value="agy">第三方</option>
+        <option value="claude">Claude</option>
+      </select>
+      <button id="reload" type="button">刷新</button>
+    </div>
+  </header>
+  <main class="context-layout">
+    <nav class="context-sidebar" aria-label="上下文和历史">
+      <button id="current" type="button" aria-current="true">当前上下文</button>
+      <h2>历史归档</h2>
+      <div id="archives"></div>
+      <button id="older-archives" type="button" hidden>更早归档</button>
+    </nav>
+    <section class="context-transcript" aria-label="会话消息">
+      <div class="context-toolbar">
+        <h2 id="section-title">当前上下文</h2>
+        <button id="older-messages" type="button" hidden>更早消息</button>
+      </div>
+      <div id="transcript" tabindex="0">
+        <p id="status" role="status">正在读取会话…</p>
+        <ol id="messages"></ol>
+      </div>
+    </section>
+  </main>
+  <script>/*SCRIPT*/</script>
+</body>
+</html>
+

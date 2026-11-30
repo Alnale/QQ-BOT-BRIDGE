@@ -1,0 +1,180 @@
+// 设置: how long resident processes stay, how many at once, starting with Windows, the data folder.
+import { api, post } from './bridge.ts';
+import { app, on, refreshOverview } from './app.ts';
+import { confirmDialog, h } from './util.ts';
+
+const idle = h('input', { type: 'number', min: 1, max: 1440, step: 1 });
+const max = h('input', { type: 'number', min: 1, max: 32, step: 1 });
+const btnSave = h('button', { class: 'primary', onclick: () => saveSettings() }, '保存');
+const saveMsg = h('span', { class: 'msg' });
+const autostart = h('input', { type: 'checkbox', onchange: () => post({ kind: 'autostart', on: autostart.checked }) });
+const dataPath = h('div', { class: 'path' });
+let edited = false; // the fields hold what someone typed and has not saved yet
+
+interface Credentials {
+  appId?: string;
+  hasAppSecret?: boolean;
+  appSecretMasked?: string;
+  appSecret?: string;
+  envPath?: string;
+}
+
+const credAppId = h('span', { class: 'path' });
+const credSecret = h('span', { class: 'path' });
+const credNote = h('p', { class: 'note' });
+const credMsg = h('span', { class: 'msg' });
+const btnReveal = h('button', { disabled: true, onclick: () => toggleSecret() }, '显示');
+const btnVerify = h('button', { onclick: () => verifyCredentials() }, '验证凭证');
+let secretShown = false;
+
+export function initSettings(root: HTMLElement): void {
+  root.append(
+    h('div', { class: 'page-head' }, h('h1', null, '设置')),
+    h(
+      'div',
+      { class: 'scroll' },
+      h(
+        'div',
+        { class: 'settings' },
+        h(
+          'section',
+          { class: 'card' },
+          h('h2', null, 'APPID 接入凭证'),
+          h('div', { class: 'field' }, h('label', null, 'AppID'), credAppId, h('button', { onclick: () => copyAppId() }, '复制')),
+          h('div', { class: 'field' }, h('label', null, 'AppSecret'), credSecret, btnReveal),
+          h('div', { class: 'row-buttons' }, btnVerify, credMsg),
+          h('p', { class: 'note' }, '用于服务接入鉴权，请妥善保管。验证会用 AppID 与 AppSecret 向 QQ 换一次 access_token，不修改任何配置。'),
+          credNote,
+        ),
+        h(
+          'section',
+          { class: 'card' },
+          h('h2', null, '常驻进程'),
+          h('div', { class: 'field' }, h('label', null, '空闲多少分钟后关闭常驻进程'), idle, h('span', { class: 'unit' }, '分钟')),
+          h('div', { class: 'field' }, h('label', null, '最多同时常驻几个进程'), max, h('span', { class: 'unit' }, '个')),
+          h('div', { class: 'row-buttons' }, btnSave, saveMsg),
+          h(
+            'p',
+            { class: 'note' },
+            '常驻进程不调用模型就不消耗额度，占用的是本机内存：一个 Claude 进程连同它自己的 MCP 服务大约 300–400 MB。超过上限时，先关闭最久没用的空闲进程。',
+          ),
+        ),
+        h(
+          'section',
+          { class: 'card' },
+          h('h2', null, '启动'),
+          h('label', { class: 'check' }, autostart, '登录 Windows 时自动启动 QQ Bot（托盘运行，并启动机器人）'),
+          h('p', { class: 'note' }, '关闭窗口时 QQ Bot 留在托盘里继续运行。退出程序时机器人也会停止。'),
+        ),
+        h(
+          'section',
+          { class: 'card' },
+          h('h2', null, '数据'),
+          h(
+            'div',
+            { class: 'row-buttons' },
+            h('button', { onclick: () => post({ kind: 'open', what: 'data' }) }, '打开数据文件夹'),
+            h('button', { onclick: () => post({ kind: 'open', what: 'log' }) }, '用记事本查看网关日志'),
+            h('span', { class: 'spacer' }),
+            h('button', { class: 'danger', onclick: () => exitApp() }, '退出 QQ Bot'),
+          ),
+          dataPath,
+        ),
+      ),
+    ),
+  );
+  for (const input of [idle, max]) {
+    input.addEventListener('keydown', (e) => e.key === 'Enter' && saveSettings());
+    input.addEventListener('input', () => (edited = true));
+  }
+  on('overview', fill);
+  on('host', () => {
+    autostart.checked = !!app.host?.autostart;
+    dataPath.textContent = app.host?.dataDir ? `数据文件夹：${app.host.dataDir}` : '';
+  });
+  fill();
+  void loadCredentials();
+}
+
+async function loadCredentials(): Promise<void> {
+  const r = await api<Credentials>('/api/credentials');
+  const c = r.body;
+  if (!c) return;
+  credAppId.textContent = c.appId ? c.appId : '未填写';
+  credSecret.textContent = c.hasAppSecret ? (secretShown ? credSecret.textContent : c.appSecretMasked || '••••••••') : '未填写';
+  credNote.textContent = c.envPath ? `配置文件：${c.envPath}（修改后需重启 QQ Bot）` : '';
+  btnReveal.disabled = !c.hasAppSecret;
+}
+
+async function toggleSecret(): Promise<void> {
+  if (secretShown) {
+    secretShown = false;
+    btnReveal.textContent = '显示';
+    await loadCredentials();
+    return;
+  }
+  const r = await api<Credentials>('/api/credentials/reveal', {});
+  if (r.body && r.body.appSecret !== undefined) {
+    credSecret.textContent = r.body.appSecret ? r.body.appSecret : '未填写';
+    secretShown = true;
+    btnReveal.textContent = '隐藏';
+  }
+}
+
+async function verifyCredentials(): Promise<void> {
+  btnVerify.disabled = true;
+  credMsg.textContent = '验证中…';
+  credMsg.className = 'msg';
+  const r = await api<{ ok: boolean; appId?: string; error?: string }>('/api/credentials/verify', {});
+  btnVerify.disabled = false;
+  if (r.body?.ok) {
+    credMsg.textContent = `验证通过（AppID ${r.body.appId ?? ''}）`;
+    credMsg.className = 'msg ok';
+  } else {
+    credMsg.textContent = r.body?.error ? `验证失败：${r.body.error}` : '验证失败';
+    credMsg.className = 'msg bad';
+  }
+}
+
+function copyAppId(): void {
+  const text = credAppId.textContent ?? '';
+  if (!text || text === '未填写') return;
+  const pending = navigator.clipboard?.writeText(text);
+  if (!pending) return;
+  pending.then(
+    () => {
+      credMsg.textContent = '已复制 AppID';
+      credMsg.className = 'msg ok';
+    },
+    () => {},
+  );
+}
+
+// Fills the fields from the gateway, except while they hold unsaved changes.
+function fill(): void {
+  const s = app.overview?.settings;
+  if (!s || edited) return;
+  idle.value = String(s.idleMinutes);
+  max.value = String(s.maxResident);
+}
+
+async function saveSettings(): Promise<void> {
+  btnSave.disabled = true;
+  const r = await api<{ ok: boolean; idleMinutes: number; maxResident: number }>('/api/settings', { idleMinutes: Number(idle.value), maxResident: Number(max.value) });
+  btnSave.disabled = false;
+  if (r.body?.ok) {
+    edited = false;
+    idle.value = String(r.body.idleMinutes);
+    max.value = String(r.body.maxResident);
+    saveMsg.textContent = '已保存，立即生效。';
+    saveMsg.className = 'msg ok';
+  } else {
+    saveMsg.textContent = '没有保存成功。';
+    saveMsg.className = 'msg bad';
+  }
+  await refreshOverview();
+}
+
+async function exitApp(): Promise<void> {
+  if (await confirmDialog('退出后机器人不再回复 QQ 消息，常驻的 CLI 进程也会一起关闭。确定退出吗？', '退出')) post({ kind: 'exit' });
+}

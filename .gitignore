@@ -1,0 +1,22 @@
+# Secrets and runtime data: never commit
+.env
+data/
+
+# Dependencies and build output
+node_modules/
+native/out/
+native/app.res
+QQBot.exe
+*.pdb
+*.ilk
+
+# Other tools' local state
+.mimocode/
+
+# Persona (Claude system prompt): personal, never commit
+claude-system-prompt.md
+app/claude-system-prompt.md
+
+# Local scratch
+.screenshots/
+.claude/

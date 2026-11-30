@@ -1,0 +1,18 @@
+{
+  "name": "qq-bot",
+  "private": true,
+  "type": "module",
+  "description": "QQ bot: C backend + TypeScript UI in one QQBot.exe. Node is only needed to build the UI and run the tests.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ui/tsconfig.json",
+    "test:unit": "node --test \"tests/unit/*.test.ts\"",
+    "test:c": "node --test --test-concurrency=1 \"tests/acceptance/*.test.ts\"",
+    "build:ui": "node ui/build.mjs",
+    "test:desktop": "node --test --test-concurrency=1 \"tests/desktop/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0"
+  }
+}

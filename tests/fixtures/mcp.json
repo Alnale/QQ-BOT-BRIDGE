@@ -1,0 +1,3606 @@
+{
+  "http": [
+    {
+      "label": "init",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": "2025-06-18",
+          "capabilities": {
+            "tools": {
+              "listChanged": false
+            }
+          },
+          "serverInfo": {
+            "name": "qq-bot-gateway",
+            "version": "v1.8"
+          },
+          "instructions": "QQ bot gateway. The QQ tools (qq_bot_*) send to QQ chats; chat_key is \"c2c:<openid>\" or \"group:<group_openid>\". To answer a QQ chat yourself: qq_claim_chat (or the owner sends \"/model client <your name>\" in QQ), then loop: qq_wait_messages -> answer each message with qq_bot_reply / qq_bot_send_media using its chat_key and msg_id -> qq_wait_messages again. QQ allows only 4 replies per message in private chat and 5 in groups, within 60 minutes, so send one complete answer. Keep replies plain and short (QQ shows little Markdown). Never call anyone 主人. qq_release_chat hands the chat back to the gateway."
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "ping",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "result": {}
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "list",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "result": {
+            "tools": [
+              {
+                "name": "qq_wait_messages",
+                "description": "Wait for new QQ messages in the chats this client has taken over (qq_claim_chat), up to timeout_sec. Returns an empty list on timeout: just call it again to keep listening. Each item has chat_key, msg_id, scene, sender, sender_role, text, media (local file paths you can open), quoted, group_context, and history (earlier turns, the first time a chat shows up in this session). Answer each with qq_bot_reply / qq_bot_send_media, passing its chat_key and msg_id. type \"reset\" means the user sent /new: forget what you know about that chat.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "timeout_sec": {
+                      "type": "number",
+                      "description": "How long to wait for the first message, 1-55 seconds (default 30)."
+                    },
+                    "max": {
+                      "type": "number",
+                      "description": "At most this many messages per call (default 10)."
+                    }
+                  }
+                }
+              },
+              {
+                "name": "qq_claim_chat",
+                "description": "Take over a QQ chat: from now on its messages queue for this client (fetch them with qq_wait_messages) instead of going to the gateway's CLI backends (Gemini via agy, Claude Code). Same as the owner sending \"/model client <name>\" in QQ. Without chat_key it lists the recent chats to choose from.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "e.g. \"c2c:<openid>\" or \"group:<group_openid>\" (see qq_bot_list_chats)."
+                    }
+                  }
+                }
+              },
+              {
+                "name": "qq_release_chat",
+                "description": "Hand a chat this client took over back to the gateway. model: what answers it next, e.g. \"neon\", \"claude\", \"carbon low\" (default: the default model).",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "Optional model for the chat afterwards; omit for the default."
+                    }
+                  },
+                  "required": [
+                    "chat_key"
+                  ]
+                }
+              },
+              {
+                "name": "qq_client_status",
+                "description": "This client's name, the chats it has taken over, how many messages wait for it, and the other connected clients.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              {
+                "name": "qq_bot_reply",
+                "description": "Send a reply back to a QQ private chat (c2c:<openid>) or QQ group chat (group:<group_openid>) via Tencent Official QQ Bot OpenAPI v2. Supports native Markdown (msg_type: 2) with automatic plain-text fallback, chunking, msg_seq increment, 60-min passive window guard, and URL sanitization fallback.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Target chat identifier, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    },
+                    "content": {
+                      "type": "string",
+                      "description": "Reply content to send back to QQ (plain text or Markdown)."
+                    },
+                    "msg_id": {
+                      "type": "string",
+                      "description": "Optional incoming QQ msg_id for passive reply (valid 60 min). Defaults to latest non-expired msg_id."
+                    },
+                    "use_markdown": {
+                      "type": "boolean",
+                      "description": "Optional override for native QQ Markdown (msg_type: 2). Defaults to auto-detect with automatic plain-text fallback."
+                    },
+                    "is_wakeup": {
+                      "type": "boolean",
+                      "description": "Optional C2C wakeup proactive message flag when sending outside the 60-min passive reply window."
+                    },
+                    "buttons": {
+                      "type": "array",
+                      "description": "Optional command buttons under the message: [{\"label\":\"切到 Neon\",\"command\":\"/model neon\"}]. Tapping one sends that text as the user (in private chat at once). Labels <= 10 chars, max 15 buttons.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "command": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "command"
+                        ]
+                      }
+                    },
+                    "at_everyone": {
+                      "type": "boolean",
+                      "description": "Group only: @全体成员 at the start. The bot must be a group admin, QQ allows it once per group per day, and only when the owner asked."
+                    },
+                    "private_to_sender": {
+                      "type": "boolean",
+                      "description": "Group chat only: deliver to the sender of msg_id in their private chat instead of the group (they must be a friend of the bot; uses the same reply count). Use it for content not meant for the whole group."
+                    },
+                    "keyboard": {
+                      "type": "object",
+                      "description": "Official QQ keyboard, either id or content.rows[].buttons[]; action.type 0 opens a link, 1 calls back, 2 enters a command. Mutually exclusive with buttons."
+                    },
+                    "reference_id": {
+                      "type": "string",
+                      "description": "QQ native quote identifier: incoming inbox.msgIdx or outgoing ref_idx, distinct from msg_id."
+                    },
+                    "force_verify_image_resource": {
+                      "type": "boolean",
+                      "description": "Require QQ to transfer Markdown images successfully before sending."
+                    },
+                    "mention_user": {
+                      "type": "string",
+                      "description": "Group member_openid to mention in a Markdown reply."
+                    },
+                    "markdown_template": {
+                      "type": "object",
+                      "description": "Official template_id or custom_template_id plus optional params. content is a short local history preview when using a template."
+                    }
+                  },
+                  "required": [
+                    "chat_key",
+                    "content"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_status",
+                "description": "Check the current QQ Official Bot gateway status, configured AppID, whether AppSecret is set, active chats count, and recent error if any.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              {
+                "name": "qq_bot_list_chats",
+                "description": "List recent QQ chats bridged to Antigravity along with their bound conversation_id and last message metadata.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "limit": {
+                      "type": "number",
+                      "description": "Maximum number of chats to return (default 20)."
+                    }
+                  }
+                }
+              },
+              {
+                "name": "qq_bot_get_message",
+                "description": "Retrieve the exact verbatim text and attachments of an incoming QQ message stored in the local inbox by msg_id.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "msg_id": {
+                      "type": "string",
+                      "description": "The QQ message ID from [QQ_BRIDGE_MESSAGE]."
+                    }
+                  },
+                  "required": [
+                    "msg_id"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_reset_session",
+                "description": "Reset the bound Antigravity conversation_id for a QQ chat_key so the next incoming QQ message starts a brand-new conversation.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "The QQ chat_key to reset, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    }
+                  },
+                  "required": [
+                    "chat_key"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_set_model",
+                "description": "Switch the QQ Bot model globally or for a specific chat_key. Gemini: carbon, neon, hydrogen. Claude: claude-opus, claude-sonnet, claude-haiku. An optional reasoning tier suffix is supported (e.g. carbon-low or claude-sonnet-max); the default tier is high. Use default to restore inheritance.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "model": {
+                      "type": "string",
+                      "description": "Target model name or alias, e.g. \"carbon\", \"carbon-medium\", \"neon-xhigh\", \"claude-sonnet-high\", \"haiku\", or \"default\" to reset."
+                    },
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Optional QQ chat_key (e.g. \"c2c:<openid>\"). Omit to set the global default model for all QQ chats."
+                    }
+                  },
+                  "required": [
+                    "model"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_send_media",
+                "description": "Upload and send an image, video, voice or file back to a QQ private chat or group chat via Tencent Official QQ Bot OpenAPI v2 rich media (msg_type: 7). Supports a local file_path (up to 200MB; files over 5MB are uploaded in parts) or a public url. Voice must be silk; other audio is sent as a file.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Target chat identifier, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    },
+                    "file_path": {
+                      "type": "string",
+                      "description": "Local absolute path to an image/media file (<= 200MB)."
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "Public URL of the media file (used if file_path is omitted)."
+                    },
+                    "file_type": {
+                      "type": "number",
+                      "description": "1=image (default), 2=video, 3=voice, 4=file."
+                    },
+                    "content": {
+                      "type": "string",
+                      "description": "Optional accompanying caption text."
+                    },
+                    "msg_id": {
+                      "type": "string",
+                      "description": "Optional incoming QQ msg_id for passive reply."
+                    },
+                    "private_to_sender": {
+                      "type": "boolean",
+                      "description": "Group chat only: deliver to the sender of msg_id in their private chat instead of the group (they must be a friend of the bot; uses the same reply count). Use it for content not meant for the whole group."
+                    }
+                  },
+                  "required": [
+                    "chat_key"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_send_card",
+                "description": "Send an image-text card (图文卡片): title, short description, an https link and optional https picture. Good for sharing links, especially in groups where plain URLs are often blocked.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    },
+                    "msg_id": {
+                      "type": "string",
+                      "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                    },
+                    "title": {
+                      "type": "string",
+                      "description": "1-50 characters."
+                    },
+                    "description": {
+                      "type": "string",
+                      "description": "1-200 characters."
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "https link opened on tap."
+                    },
+                    "pic_url": {
+                      "type": "string",
+                      "description": "Optional https picture URL."
+                    },
+                    "private": {
+                      "type": "boolean",
+                      "description": "Group only: send it to the asker's private chat instead (must be the bot's friend)."
+                    }
+                  },
+                  "required": [
+                    "chat_key",
+                    "msg_id",
+                    "title",
+                    "description",
+                    "url"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_recall",
+                "description": "Recall (撤回) a message within 2 minutes of sending. Without message_id it recalls your own latest message in this chat. With message_id of someone else's group message it needs the bot to be a group admin. Recalling other people's messages only works when the message came from the owner.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    },
+                    "msg_id": {
+                      "type": "string",
+                      "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                    },
+                    "message_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "chat_key",
+                    "msg_id"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_upload_markdown_image",
+                "description": "Upload a local png/jpg/gif/webp (<=10MB) to QQ's image library and get Markdown like ![alt #600px #400px](qqbot-media://...) to put inside a Markdown reply, so text and pictures appear in one message. Max 100 images per bot, kept 90 days after last use.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    },
+                    "msg_id": {
+                      "type": "string",
+                      "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                    },
+                    "file_path": {
+                      "type": "string"
+                    },
+                    "alt": {
+                      "type": "string"
+                    },
+                    "width": {
+                      "type": "number",
+                      "description": "Optional display width in px."
+                    },
+                    "height": {
+                      "type": "number",
+                      "description": "Optional display height in px."
+                    }
+                  },
+                  "required": [
+                    "chat_key",
+                    "file_path"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_schedule",
+                "description": "Scheduled messages for this chat (reminders, timed pushes), sent even if nobody talks to the bot. action=add with text and at (ISO time with timezone) or in_minutes; action=list; action=cancel with id. Only works when the message came from the owner.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    },
+                    "msg_id": {
+                      "type": "string",
+                      "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "add",
+                        "list",
+                        "cancel"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "at": {
+                      "type": "string",
+                      "description": "e.g. 2026-12-01T08:00:00+08:00"
+                    },
+                    "in_minutes": {
+                      "type": "number"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "chat_key",
+                    "msg_id",
+                    "action"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_user_info",
+                "description": "Look up a QQ user the bot is friends with: nickname, avatar and whether they accept proactive messages. Defaults to the person who sent the current message.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    },
+                    "msg_id": {
+                      "type": "string",
+                      "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                    },
+                    "user_openid": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "chat_key",
+                    "msg_id"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_group_admin",
+                "description": "Group administration in the current group (most actions need the bot to be a group admin; some are invite-only on QQ's side). Actions: members (cursor), member_info, remove (member_openids, max 20), blacklist, blacklist_add, blacklist_del, mute_status, mute (member_openid, minutes up to 43200), unmute, join_requests, join_approve / join_decline (member_openid, join_request_id, reason, blacklist), join_strategy_list, join_strategy_create, join_strategy_whitelist (strategy_id, qq_numbers, op). Removing, blacklisting and declining are hard to undo: only do them when the owner explicitly asked. Only works when the message came from the owner.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "chat_key": {
+                      "type": "string",
+                      "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                    },
+                    "msg_id": {
+                      "type": "string",
+                      "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "members",
+                        "member_info",
+                        "remove",
+                        "blacklist",
+                        "blacklist_add",
+                        "blacklist_del",
+                        "mute_status",
+                        "mute",
+                        "unmute",
+                        "join_requests",
+                        "join_approve",
+                        "join_decline",
+                        "join_strategy_list",
+                        "join_strategy_create",
+                        "join_strategy_whitelist"
+                      ]
+                    },
+                    "member_openid": {
+                      "type": "string"
+                    },
+                    "member_openids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "minutes": {
+                      "type": "number"
+                    },
+                    "cursor": {
+                      "type": "string"
+                    },
+                    "limit": {
+                      "type": "number"
+                    },
+                    "join_request_id": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "blacklist": {
+                      "type": "boolean"
+                    },
+                    "strategy_id": {
+                      "type": "string"
+                    },
+                    "qq_numbers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "add",
+                        "del"
+                      ]
+                    },
+                    "enable": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "chat_key",
+                    "msg_id",
+                    "action"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_library",
+                "description": "Shared local QQ media library. Save images, videos and favorite text; list by page and send an item to a QQ chat. Save accepts local file_path, padded data_base64 (up to 5 MB), text, or chat_key and msg_id from the inbox (attachment_index selects a downloaded file). List returns up to 50 items and next_before. Send requires id and chat_key and accepts the original msg_id.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "save",
+                        "list",
+                        "send"
+                      ]
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "image",
+                        "video",
+                        "text"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "file_path": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "data_base64": {
+                      "type": "string"
+                    },
+                    "chat_key": {
+                      "type": "string"
+                    },
+                    "msg_id": {
+                      "type": "string"
+                    },
+                    "before": {
+                      "type": "string"
+                    },
+                    "attachment_index": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "private_to_sender": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                }
+              },
+              {
+                "name": "qq_bot_platform",
+                "description": "Owner-only QQ bot, group, menu, panel, strategy and media administration. Provide the originating chat_key and msg_id. id is a resource ID; query and body use official QQ field names.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "event-list",
+                        "subscription-status",
+                        "user-info",
+                        "group-mute-set",
+                        "bot-info",
+                        "share-link",
+                        "group-info",
+                        "group-bot-state",
+                        "menu-get",
+                        "menu-set",
+                        "panel-list",
+                        "panel-create",
+                        "panel-get",
+                        "panel-update",
+                        "panel-delete",
+                        "panel-target",
+                        "strategy-list",
+                        "strategy-create",
+                        "strategy-update",
+                        "strategy-delete",
+                        "strategy-execute",
+                        "strategy-whitelist",
+                        "image-list",
+                        "image-delete",
+                        "gateway-info"
+                      ]
+                    },
+                    "chat_key": {
+                      "type": "string"
+                    },
+                    "msg_id": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "query": {
+                      "type": "object"
+                    },
+                    "body": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "chat_key",
+                    "msg_id"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "bad-method",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "error": {
+            "code": -32601,
+            "message": "Method not found: resources/list"
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "status",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 5,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"configured\": true,\n  \"appId\": \"e2e-app\",\n  \"hasAppSecret\": true,\n  \"sandbox\": false,\n  \"apiBase\": \"http://127.0.0.1:<PORT>\",\n  \"envPath\": \"<TMP>\\\\empty.env\",\n  \"stateFile\": \"<TMP>\\\\state.json\",\n  \"logFile\": \"<TMP>\\\\gateway.log\",\n  \"defaultModel\": null,\n  \"envModel\": \"gemini-4-hydrogen-high\",\n  \"effectiveGlobalModel\": \"gemini-4-hydrogen-high\",\n  \"effectiveGlobalModelLabel\": \"Gemini 4 Hydrogen (High)\",\n  \"allowedUsers\": [\n    \"D46A24819925CA0DF842F572358C8120\",\n    \"GUEST0000000000000000000000000001\"\n  ],\n  \"allowGroups\": true,\n  \"allowedGroups\": [],\n  \"availablePresets\": {\n    \"gemini-4-carbon-high\": \"Gemini 4 Carbon\",\n    \"gemini-4-neon-high\": \"Gemini 4 Neon\",\n    \"gemini-4-hydrogen-high\": \"Gemini 4 Hydrogen\",\n    \"claude-code-opus-high\": \"Claude 5.5 Opus\",\n    \"claude-code-sonnet-high\": \"Claude 5.5 Sonnet\",\n    \"claude-code-haiku-high\": \"Claude 5.5 Haiku\"\n  },\n  \"gateway\": {\n    \"state\": \"online\",\n    \"botName\": \"bot\",\n    \"botId\": \"b\",\n    \"connectedAt\": \"<ISO>\",\n    \"lastEventAt\": \"<ISO>\",\n    \"lastError\": null,\n    \"pid\": 0,\n    \"updatedAt\": \"<ISO>\"\n  },\n  \"chatCount\": 2,\n  \"inboxCount\": 3\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "chats",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"count\": 2,\n  \"chats\": [\n    {\n      \"chat_key\": \"group:GROUP000000000000000000000000AAAA\",\n      \"type\": \"group\",\n      \"targetId\": \"GROUP000000000000000000000000AAAA\",\n      \"lastMsgId\": \"g-guest\",\n      \"lastMsgAt\": <MS>,\n      \"lastSender\": \"GUEST0000000000000000000000000001\",\n      \"lastPreview\": \"/ping\",\n      \"updatedAt\": <MS>,\n      \"memberMap\": {\n        \"D46A24819925CA0DF842F572358C8120\": \"群成员1\",\n        \"GUEST0000000000000000000000000001\": \"群成员2\"\n      },\n      \"sentLog\": [\n        {\n          \"id\": \"sent-3\",\n          \"ts\": <MS>,\n          \"sender\": \"哈基米\",\n          \"kind\": \"text\",\n          \"preview\": \"哈基米在线！网关独立运行中，经 agy CLI 连接 (∠・ω< )⌒★\"\n        },\n        {\n          \"id\": \"sent-4\",\n          \"ts\": <MS>,\n          \"sender\": \"哈基米\",\n          \"kind\": \"text\",\n          \"preview\": \"哈基米在线！网关独立运行中，经 agy CLI 连接 (∠・ω< )⌒★\"\n        }\n      ],\n      \"effectiveModel\": \"gemini-4-hydrogen-high\",\n      \"effectiveModelLabel\": \"Gemini 4 Hydrogen (High)\"\n    },\n    {\n      \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n      \"type\": \"c2c\",\n      \"targetId\": \"D46A24819925CA0DF842F572358C8120\",\n      \"lastMsgId\": \"x1\",\n      \"lastMsgAt\": <MS>,\n      \"lastSender\": \"D46A24819925CA0DF842F572358C8120\",\n      \"lastPreview\": \"/ping\",\n      \"updatedAt\": <MS>,\n      \"memberNames\": {\n        \"D46A24819925CA0DF842F572358C8120\": \"主人大人\"\n      },\n      \"sentLog\": [\n        {\n          \"id\": \"sent-2\",\n          \"ts\": <MS>,\n          \"sender\": \"哈基米\",\n          \"kind\": \"text\",\n          \"preview\": \"哈基米在线！网关独立运行中，经 agy CLI 连接 (∠・ω< )⌒★\"\n        }\n      ],\n      \"effectiveModel\": \"gemini-4-hydrogen-high\",\n      \"effectiveModelLabel\": \"Gemini 4 Hydrogen (High)\"\n    }\n  ]\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "get",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"found\": true,\n  \"message\": {\n    \"msgId\": \"x1\",\n    \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n    \"type\": \"c2c\",\n    \"targetId\": \"D46A24819925CA0DF842F572358C8120\",\n    \"senderId\": \"D46A24819925CA0DF842F572358C8120\",\n    \"senderLabel\": \"主人大人\",\n    \"content\": \"/ping\",\n    \"attachments\": [],\n    \"localMedia\": [],\n    \"msgIdx\": null,\n    \"refMsgIdx\": null,\n    \"quotedMessage\": null,\n    \"receivedAt\": <MS>\n  }\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "get-missing",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 8,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"found\": false,\n  \"msg_id\": \"nope\"\n}"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "get-none",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 9,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"found\": false\n}"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "model-chat",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 10,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"scope\": \"chat\",\n  \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"modelId\": \"gemini-4-carbon-low\",\n  \"displayName\": \"Gemini 4 Carbon (Low)\",\n  \"note\": \"Model updated live. Next QQ message will reuse the warm session for this model (if any) or carry over recent history automatically.\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "model-bad",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 11,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"scope\": \"global\",\n  \"modelId\": \"zzz\",\n  \"displayName\": \"zzz\",\n  \"note\": \"Global default model updated live. Chats without a per-chat model override will hot-switch on the next incoming message.\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "model-tier",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 12,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": false,\n  \"error\": \"Gemini 4 Carbon 没有 xhigh 档，可选：low / medium / high\",\n  \"availablePresets\": {\n    \"gemini-4-carbon-high\": \"Gemini 4 Carbon\",\n    \"gemini-4-neon-high\": \"Gemini 4 Neon\",\n    \"gemini-4-hydrogen-high\": \"Gemini 4 Hydrogen\",\n    \"claude-code-opus-high\": \"Claude 5.5 Opus\",\n    \"claude-code-sonnet-high\": \"Claude 5.5 Sonnet\",\n    \"claude-code-haiku-high\": \"Claude 5.5 Haiku\"\n  }\n}"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "model-new-chat",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 13,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"scope\": \"chat\",\n  \"chat_key\": \"c2c:SOMEONE\",\n  \"modelId\": \"gemini-4-neon-high\",\n  \"displayName\": \"Gemini 4 Neon (High)\",\n  \"note\": \"Model updated live. Next QQ message will reuse the warm session for this model (if any) or carry over recent history automatically.\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "model-global",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 14,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"scope\": \"global\",\n  \"modelId\": \"gemini-4-neon-high\",\n  \"displayName\": \"Gemini 4 Neon (High)\",\n  \"note\": \"Global default model updated live. Chats without a per-chat model override will hot-switch on the next incoming message.\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "model-default",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 15,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"scope\": \"chat\",\n  \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"modelId\": null,\n  \"displayName\": \"默认模型\",\n  \"note\": \"Model updated live. Next QQ message will reuse the warm session for this model (if any) or carry over recent history automatically.\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "reply",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 16,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"type\": \"c2c\",\n  \"targetId\": \"D46A24819925CA0DF842F572358C8120\",\n  \"usedMsgId\": \"x1\",\n  \"chunksSent\": 1,\n  \"results\": [\n    {\n      \"ok\": true,\n      \"id\": \"sent-5\",\n      \"markdown\": true,\n      \"sanitized\": false,\n      \"passive\": true,\n      \"buttons\": true\n    }\n  ],\n  \"repliesLeft\": 2\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages",
+          "body": {
+            "msg_type": 2,
+            "markdown": {
+              "content": "你好，**世界**"
+            },
+            "keyboard": {
+              "content": {
+                "rows": [
+                  {
+                    "buttons": [
+                      {
+                        "id": "b0_0",
+                        "render_data": {
+                          "label": "帮助",
+                          "visited_label": "帮助",
+                          "style": 1
+                        },
+                        "action": {
+                          "type": 2,
+                          "permission": {
+                            "type": 2
+                          },
+                          "data": "/help",
+                          "enter": true
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "msg_id": "x1",
+            "msg_seq": 2
+          }
+        }
+      ]
+    },
+    {
+      "label": "reply-plain",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 17,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"type\": \"c2c\",\n  \"targetId\": \"D46A24819925CA0DF842F572358C8120\",\n  \"usedMsgId\": \"x1\",\n  \"chunksSent\": 1,\n  \"results\": [\n    {\n      \"ok\": true,\n      \"id\": \"sent-6\",\n      \"markdown\": false,\n      \"sanitized\": false,\n      \"passive\": true,\n      \"buttons\": false\n    }\n  ],\n  \"repliesLeft\": 1\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages",
+          "body": {
+            "msg_type": 0,
+            "content": "plain",
+            "msg_id": "x1",
+            "msg_seq": 3
+          }
+        }
+      ]
+    },
+    {
+      "label": "reply-everyone",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 18,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "at_everyone only works when the owner asked for it."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "reply-private-c2c",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 19,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_reply\" failed: private_to_sender only applies in group chats."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "reply-private",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 20,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"chatKey\": \"group:GROUP000000000000000000000000AAAA\",\n  \"type\": \"group\",\n  \"targetId\": \"GROUP000000000000000000000000AAAA\",\n  \"privateTo\": \"D46A24819925CA0DF842F572358C8120\",\n  \"usedMsgId\": \"g1\",\n  \"chunksSent\": 1,\n  \"results\": [\n    {\n      \"ok\": true,\n      \"id\": \"sent-7\",\n      \"markdown\": false,\n      \"sanitized\": false,\n      \"passive\": true,\n      \"buttons\": false\n    }\n  ],\n  \"repliesLeft\": 3\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages",
+          "body": {
+            "msg_type": 0,
+            "content": "私下说",
+            "msg_id": "g1",
+            "msg_seq": 2
+          }
+        }
+      ]
+    },
+    {
+      "label": "reply-badkey",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 21,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_reply\" failed: Invalid chat_key \"nope\". Expected \"c2c:<openid>\" or \"group:<group_openid>\"."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "card",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 22,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"id\": \"sent-8\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages",
+          "body": {
+            "msg_type": 8,
+            "card": {
+              "type": "tuwen",
+              "content": {
+                "title": "标题",
+                "description": "描述",
+                "url": "https://example.com/a"
+              }
+            },
+            "msg_id": "x1",
+            "msg_seq": 4
+          }
+        }
+      ]
+    },
+    {
+      "label": "card-bad-title",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 23,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_send_card\" failed: title must be 1-50 characters."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "card-http",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 24,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_send_card\" failed: url must be an https URL of at most 1024 characters."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "card-nokey",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 25,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "chat_key is required."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "card-private-c2c",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 26,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_send_card\" failed: private only applies in group chats."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "media-url",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 27,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_send_media\" failed: QQ files upload did not return file_info: {\"id\":\"sent-9\",\"ext_info\":{}}"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/files",
+          "body": {
+            "file_type": 1,
+            "srv_send_msg": false,
+            "url": "https://example.com/a.png"
+          }
+        }
+      ]
+    },
+    {
+      "label": "media-file",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 28,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_send_media\" failed: QQ files upload did not return file_info: {\"id\":\"sent-10\",\"ext_info\":{}}"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/files",
+          "body": {
+            "file_type": 1,
+            "srv_send_msg": false,
+            "file_name": "pic.png",
+            "file_data": "iVBORw0KGgoAAAANSUhEUg=="
+          }
+        }
+      ]
+    },
+    {
+      "label": "media-missing",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 29,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_send_media\" failed: Local media file not found: <TMP>\\missing.png"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "media-none",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 30,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_send_media\" failed: Either file_path or url is required for qq_bot_send_media."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "image",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 31,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_upload_markdown_image\" failed: media-images/prepare failed: {\"id\":\"sent-11\",\"ext_info\":{}}"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/media-images/prepare",
+          "body": {
+            "file_name": "pic.png",
+            "file_size": 16,
+            "content_type": "image/png",
+            "md5": "7cddabe5df64daaa6924a5613dd2150a",
+            "sha1": "22f545ac6b50163ce39bac49094c3f64e0858403"
+          }
+        }
+      ]
+    },
+    {
+      "label": "image-type",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 32,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_upload_markdown_image\" failed: Only png, jpg, gif and webp images can be uploaded."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "sched-add",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 33,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"id\": \"<ID>\",\n  \"at\": \"<ISO>\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "sched-add-at",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 34,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_schedule\" failed: At most 30 days ahead."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "sched-add-soon",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 35,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_schedule\" failed: in_minutes must be at least 1."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "sched-add-badat",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 36,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_schedule\" failed: Give `at` as an ISO time with timezone (e.g. 2026-12-01T08:00:00+08:00) or `in_minutes`."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "sched-list",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 37,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"scheduled\": [\n    {\n      \"id\": \"<ID>\",\n      \"at\": \"<ISO>\",\n      \"persona\": \"tester\",\n      \"text\": \"提醒一下\"\n    }\n  ]\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "sched-cancel",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 38,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"cancelled\": 0\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "sched-bad",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 39,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_schedule\" failed: action must be add, list or cancel."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "sched-guest",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 40,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_schedule\" failed: Only the bot administrator can use this (a permission, not a form of address). Tell the user it is limited to the 机器人管理员; do not call anyone 主人, and do not try to work around it."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "user",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 41,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-12\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "GET",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/info",
+          "body": null
+        }
+      ]
+    },
+    {
+      "label": "user-group",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 42,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-13\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "GET",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/info",
+          "body": null
+        }
+      ]
+    },
+    {
+      "label": "admin-c2c",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 43,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_group_admin\" failed: Group administration only works in a group chat."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "admin-members",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 44,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-14\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "GET",
+          "url": "/v2/groups/GROUP000000000000000000000000AAAA/members?cursor=a%20b",
+          "body": null
+        }
+      ]
+    },
+    {
+      "label": "admin-remove",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 45,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-15\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/groups/GROUP000000000000000000000000AAAA/batch_remove_members",
+          "body": {
+            "member_openids": [
+              "A",
+              "B"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "label": "admin-bl-add",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 46,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-16\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/groups/GROUP000000000000000000000000AAAA/member_blacklist",
+          "body": {
+            "op": "add",
+            "member_openids": [
+              "X",
+              "Y"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "label": "admin-unmute",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 47,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-17\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/groups/GROUP000000000000000000000000AAAA/restrict_chat_setting",
+          "body": {
+            "members": [
+              {
+                "op": "del",
+                "member_openid": "M1",
+                "mute_expire_at": ""
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "label": "admin-mute-none",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 48,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_group_admin\" failed: member_openid is required."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "admin-decline",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 49,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-18\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/groups/GROUP000000000000000000000000AAAA/approval_join_request/M2",
+          "body": {
+            "op": "decline",
+            "join_request_id": "7",
+            "reject_reason": "不行",
+            "add_to_member_blacklist": true
+          }
+        }
+      ]
+    },
+    {
+      "label": "admin-strategy",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 50,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-19\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/groups/join_approval_strategy",
+          "body": {
+            "group_openids": [
+              "GROUP000000000000000000000000AAAA"
+            ],
+            "is_enable": "off",
+            "remark": "备注"
+          }
+        }
+      ]
+    },
+    {
+      "label": "admin-white",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 51,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-20\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "POST",
+          "url": "/v2/groups/join_approval_strategy/s%2F1/whitelist_users",
+          "body": {
+            "op": "add",
+            "whitelist_users": [
+              "12345",
+              "123456789012"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "label": "admin-list",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 52,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"id\": \"sent-21\",\n  \"ext_info\": {}\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "GET",
+          "url": "/v2/groups/join_approval_strategy?limit=5",
+          "body": null
+        }
+      ]
+    },
+    {
+      "label": "admin-bad",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 53,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_group_admin\" failed: Unknown action \"explode\". One of: members, member_info, remove, blacklist, blacklist_add, blacklist_del, mute_status, mute, unmute, join_requests, join_approve, join_decline, join_strategy_list, join_strategy_create, join_strategy_whitelist"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "admin-guest",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 54,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_group_admin\" failed: Only the bot administrator can use this (a permission, not a form of address). Tell the user it is limited to the 机器人管理员; do not call anyone 主人, and do not try to work around it."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "recall-mine",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 55,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"messageId\": \"sent-8\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": [
+        {
+          "m": "DELETE",
+          "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages/sent-8",
+          "body": null
+        }
+      ]
+    },
+    {
+      "label": "recall-other",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 56,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool \"qq_bot_recall\" failed: Only the bot administrator can use this (a permission, not a form of address). Tell the user it is limited to the 机器人管理员; do not call anyone 主人, and do not try to work around it."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "reset",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 57,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"reset\": true,\n  \"existed\": true\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "reset-missing",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 58,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"chat_key\": \"c2c:NOBODY\",\n  \"reset\": true,\n  \"existed\": false\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "unknown",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 59,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Unknown tool: qq_bot_nothing"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "claim-list",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 60,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"note\": \"Pass one of these chat_key values to take it over.\",\n  \"chats\": [\n    {\n      \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n      \"type\": \"c2c\",\n      \"last\": \"/ping\",\n      \"model\": \"Gemini 4 Neon (High)\"\n    },\n    {\n      \"chat_key\": \"c2c:SOMEONE\",\n      \"type\": \"c2c\",\n      \"last\": \"\",\n      \"model\": \"Gemini 4 Neon (High)\"\n    },\n    {\n      \"chat_key\": \"group:GROUP000000000000000000000000AAAA\",\n      \"type\": \"group\",\n      \"last\": \"/ping\",\n      \"model\": \"Gemini 4 Neon (High)\"\n    }\n  ]\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "claim-unknown",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 61,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "Unknown chat c2c:NOBODY. qq_claim_chat without arguments lists the chats."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "claim",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 62,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"previous\": \"Gemini 4 Neon (High)\",\n  \"now\": \"MCP 客户端 tester\",\n  \"next\": \"Call qq_wait_messages to receive its messages.\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "client-status",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 63,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"client\": \"tester\",\n  \"chats\": [\n    \"c2c:D46A24819925CA0DF842F572358C8120\"\n  ],\n  \"queued\": 0,\n  \"online\": false,\n  \"clients\": [],\n  \"gateway\": \"online\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "wait-empty",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 64,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"client\": \"tester\",\n  \"count\": 0,\n  \"messages\": [],\n  \"note\": \"No new messages. Call qq_wait_messages again to keep listening.\"\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "release-bad-model",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 65,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "{\n  \"ok\": true,\n  \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"now\": \"zzz\",\n  \"backend\": \"agy\",\n  \"queuedLeft\": 0\n}"
+              }
+            ]
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "release",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 66,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "c2c:D46A24819925CA0DF842F572358C8120 is not taken over by tester."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    },
+    {
+      "label": "release-again",
+      "answer": {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 67,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "c2c:D46A24819925CA0DF842F572358C8120 is not taken over by tester."
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "qq": []
+    }
+  ],
+  "stdio": [
+    {
+      "label": "init",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": "2025-06-18",
+          "capabilities": {
+            "tools": {
+              "listChanged": false
+            }
+          },
+          "serverInfo": {
+            "name": "qq-bot",
+            "version": "1.7.0"
+          }
+        }
+      }
+    },
+    {
+      "label": "ping",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {}
+      }
+    },
+    {
+      "label": "list",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "tools": [
+            {
+              "name": "qq_bot_reply",
+              "description": "Send a reply back to a QQ private chat (c2c:<openid>) or QQ group chat (group:<group_openid>) via Tencent Official QQ Bot OpenAPI v2. Supports native Markdown (msg_type: 2) with automatic plain-text fallback, chunking, msg_seq increment, 60-min passive window guard, and URL sanitization fallback.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Target chat identifier, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  },
+                  "content": {
+                    "type": "string",
+                    "description": "Reply content to send back to QQ (plain text or Markdown)."
+                  },
+                  "msg_id": {
+                    "type": "string",
+                    "description": "Optional incoming QQ msg_id for passive reply (valid 60 min). Defaults to latest non-expired msg_id."
+                  },
+                  "use_markdown": {
+                    "type": "boolean",
+                    "description": "Optional override for native QQ Markdown (msg_type: 2). Defaults to auto-detect with automatic plain-text fallback."
+                  },
+                  "is_wakeup": {
+                    "type": "boolean",
+                    "description": "Optional C2C wakeup proactive message flag when sending outside the 60-min passive reply window."
+                  },
+                  "buttons": {
+                    "type": "array",
+                    "description": "Optional command buttons under the message: [{\"label\":\"切到 Neon\",\"command\":\"/model neon\"}]. Tapping one sends that text as the user (in private chat at once). Labels <= 10 chars, max 15 buttons.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "command": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "command"
+                      ]
+                    }
+                  },
+                  "at_everyone": {
+                    "type": "boolean",
+                    "description": "Group only: @全体成员 at the start. The bot must be a group admin, QQ allows it once per group per day, and only when the owner asked."
+                  },
+                  "private_to_sender": {
+                    "type": "boolean",
+                    "description": "Group chat only: deliver to the sender of msg_id in their private chat instead of the group (they must be a friend of the bot; uses the same reply count). Use it for content not meant for the whole group."
+                  },
+                  "keyboard": {
+                    "type": "object",
+                    "description": "Official QQ keyboard, either id or content.rows[].buttons[]; action.type 0 opens a link, 1 calls back, 2 enters a command. Mutually exclusive with buttons."
+                  },
+                  "reference_id": {
+                    "type": "string",
+                    "description": "QQ native quote identifier: incoming inbox.msgIdx or outgoing ref_idx, distinct from msg_id."
+                  },
+                  "force_verify_image_resource": {
+                    "type": "boolean",
+                    "description": "Require QQ to transfer Markdown images successfully before sending."
+                  },
+                  "mention_user": {
+                    "type": "string",
+                    "description": "Group member_openid to mention in a Markdown reply."
+                  },
+                  "markdown_template": {
+                    "type": "object",
+                    "description": "Official template_id or custom_template_id plus optional params. content is a short local history preview when using a template."
+                  }
+                },
+                "required": [
+                  "chat_key",
+                  "content"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_status",
+              "description": "Check the current QQ Official Bot gateway status, configured AppID, whether AppSecret is set, active chats count, and recent error if any.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "qq_bot_list_chats",
+              "description": "List recent QQ chats bridged to Antigravity along with their bound conversation_id and last message metadata.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "limit": {
+                    "type": "number",
+                    "description": "Maximum number of chats to return (default 20)."
+                  }
+                }
+              }
+            },
+            {
+              "name": "qq_bot_get_message",
+              "description": "Retrieve the exact verbatim text and attachments of an incoming QQ message stored in the local inbox by msg_id.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "msg_id": {
+                    "type": "string",
+                    "description": "The QQ message ID from [QQ_BRIDGE_MESSAGE]."
+                  }
+                },
+                "required": [
+                  "msg_id"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_reset_session",
+              "description": "Reset the bound Antigravity conversation_id for a QQ chat_key so the next incoming QQ message starts a brand-new conversation.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "The QQ chat_key to reset, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  }
+                },
+                "required": [
+                  "chat_key"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_set_model",
+              "description": "Switch the QQ Bot model globally or for a specific chat_key. Gemini: carbon, neon, hydrogen. Claude: claude-opus, claude-sonnet, claude-haiku. An optional reasoning tier suffix is supported (e.g. carbon-low or claude-sonnet-max); the default tier is high. Use default to restore inheritance.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Target model name or alias, e.g. \"carbon\", \"carbon-medium\", \"neon-xhigh\", \"claude-sonnet-high\", \"haiku\", or \"default\" to reset."
+                  },
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Optional QQ chat_key (e.g. \"c2c:<openid>\"). Omit to set the global default model for all QQ chats."
+                  }
+                },
+                "required": [
+                  "model"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_send_media",
+              "description": "Upload and send an image, video, voice or file back to a QQ private chat or group chat via Tencent Official QQ Bot OpenAPI v2 rich media (msg_type: 7). Supports a local file_path (up to 200MB; files over 5MB are uploaded in parts) or a public url. Voice must be silk; other audio is sent as a file.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Target chat identifier, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  },
+                  "file_path": {
+                    "type": "string",
+                    "description": "Local absolute path to an image/media file (<= 200MB)."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "Public URL of the media file (used if file_path is omitted)."
+                  },
+                  "file_type": {
+                    "type": "number",
+                    "description": "1=image (default), 2=video, 3=voice, 4=file."
+                  },
+                  "content": {
+                    "type": "string",
+                    "description": "Optional accompanying caption text."
+                  },
+                  "msg_id": {
+                    "type": "string",
+                    "description": "Optional incoming QQ msg_id for passive reply."
+                  },
+                  "private_to_sender": {
+                    "type": "boolean",
+                    "description": "Group chat only: deliver to the sender of msg_id in their private chat instead of the group (they must be a friend of the bot; uses the same reply count). Use it for content not meant for the whole group."
+                  }
+                },
+                "required": [
+                  "chat_key"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_send_card",
+              "description": "Send an image-text card (图文卡片): title, short description, an https link and optional https picture. Good for sharing links, especially in groups where plain URLs are often blocked.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  },
+                  "msg_id": {
+                    "type": "string",
+                    "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "1-50 characters."
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "1-200 characters."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "https link opened on tap."
+                  },
+                  "pic_url": {
+                    "type": "string",
+                    "description": "Optional https picture URL."
+                  },
+                  "private": {
+                    "type": "boolean",
+                    "description": "Group only: send it to the asker's private chat instead (must be the bot's friend)."
+                  }
+                },
+                "required": [
+                  "chat_key",
+                  "msg_id",
+                  "title",
+                  "description",
+                  "url"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_recall",
+              "description": "Recall (撤回) a message within 2 minutes of sending. Without message_id it recalls your own latest message in this chat. With message_id of someone else's group message it needs the bot to be a group admin. Recalling other people's messages only works when the message came from the owner.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  },
+                  "msg_id": {
+                    "type": "string",
+                    "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                  },
+                  "message_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "chat_key",
+                  "msg_id"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_upload_markdown_image",
+              "description": "Upload a local png/jpg/gif/webp (<=10MB) to QQ's image library and get Markdown like ![alt #600px #400px](qqbot-media://...) to put inside a Markdown reply, so text and pictures appear in one message. Max 100 images per bot, kept 90 days after last use.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  },
+                  "msg_id": {
+                    "type": "string",
+                    "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                  },
+                  "file_path": {
+                    "type": "string"
+                  },
+                  "alt": {
+                    "type": "string"
+                  },
+                  "width": {
+                    "type": "number",
+                    "description": "Optional display width in px."
+                  },
+                  "height": {
+                    "type": "number",
+                    "description": "Optional display height in px."
+                  }
+                },
+                "required": [
+                  "chat_key",
+                  "file_path"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_schedule",
+              "description": "Scheduled messages for this chat (reminders, timed pushes), sent even if nobody talks to the bot. action=add with text and at (ISO time with timezone) or in_minutes; action=list; action=cancel with id. Only works when the message came from the owner.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  },
+                  "msg_id": {
+                    "type": "string",
+                    "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "add",
+                      "list",
+                      "cancel"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "at": {
+                    "type": "string",
+                    "description": "e.g. 2026-12-01T08:00:00+08:00"
+                  },
+                  "in_minutes": {
+                    "type": "number"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "chat_key",
+                  "msg_id",
+                  "action"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_user_info",
+              "description": "Look up a QQ user the bot is friends with: nickname, avatar and whether they accept proactive messages. Defaults to the person who sent the current message.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  },
+                  "msg_id": {
+                    "type": "string",
+                    "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                  },
+                  "user_openid": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "chat_key",
+                  "msg_id"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_group_admin",
+              "description": "Group administration in the current group (most actions need the bot to be a group admin; some are invite-only on QQ's side). Actions: members (cursor), member_info, remove (member_openids, max 20), blacklist, blacklist_add, blacklist_del, mute_status, mute (member_openid, minutes up to 43200), unmute, join_requests, join_approve / join_decline (member_openid, join_request_id, reason, blacklist), join_strategy_list, join_strategy_create, join_strategy_whitelist (strategy_id, qq_numbers, op). Removing, blacklisting and declining are hard to undo: only do them when the owner explicitly asked. Only works when the message came from the owner.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "chat_key": {
+                    "type": "string",
+                    "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+                  },
+                  "msg_id": {
+                    "type": "string",
+                    "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "members",
+                      "member_info",
+                      "remove",
+                      "blacklist",
+                      "blacklist_add",
+                      "blacklist_del",
+                      "mute_status",
+                      "mute",
+                      "unmute",
+                      "join_requests",
+                      "join_approve",
+                      "join_decline",
+                      "join_strategy_list",
+                      "join_strategy_create",
+                      "join_strategy_whitelist"
+                    ]
+                  },
+                  "member_openid": {
+                    "type": "string"
+                  },
+                  "member_openids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "minutes": {
+                    "type": "number"
+                  },
+                  "cursor": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "number"
+                  },
+                  "join_request_id": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "blacklist": {
+                    "type": "boolean"
+                  },
+                  "strategy_id": {
+                    "type": "string"
+                  },
+                  "qq_numbers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "add",
+                      "del"
+                    ]
+                  },
+                  "enable": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "chat_key",
+                  "msg_id",
+                  "action"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_library",
+              "description": "Shared local QQ media library. Save images, videos and favorite text; list by page and send an item to a QQ chat. Save accepts local file_path, padded data_base64 (up to 5 MB), text, or chat_key and msg_id from the inbox (attachment_index selects a downloaded file). List returns up to 50 items and next_before. Send requires id and chat_key and accepts the original msg_id.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "save",
+                      "list",
+                      "send"
+                    ]
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "image",
+                      "video",
+                      "text"
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "file_path": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "data_base64": {
+                    "type": "string"
+                  },
+                  "chat_key": {
+                    "type": "string"
+                  },
+                  "msg_id": {
+                    "type": "string"
+                  },
+                  "before": {
+                    "type": "string"
+                  },
+                  "attachment_index": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "private_to_sender": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              }
+            },
+            {
+              "name": "qq_bot_platform",
+              "description": "Owner-only QQ bot, group, menu, panel, strategy and media administration. Provide the originating chat_key and msg_id. id is a resource ID; query and body use official QQ field names.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "event-list",
+                      "subscription-status",
+                      "user-info",
+                      "group-mute-set",
+                      "bot-info",
+                      "share-link",
+                      "group-info",
+                      "group-bot-state",
+                      "menu-get",
+                      "menu-set",
+                      "panel-list",
+                      "panel-create",
+                      "panel-get",
+                      "panel-update",
+                      "panel-delete",
+                      "panel-target",
+                      "strategy-list",
+                      "strategy-create",
+                      "strategy-update",
+                      "strategy-delete",
+                      "strategy-execute",
+                      "strategy-whitelist",
+                      "image-list",
+                      "image-delete",
+                      "gateway-info"
+                    ]
+                  },
+                  "chat_key": {
+                    "type": "string"
+                  },
+                  "msg_id": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "query": {
+                    "type": "object"
+                  },
+                  "body": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "chat_key",
+                  "msg_id"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "bad-method",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "error": {
+          "code": -32601,
+          "message": "Method not found: resources/list"
+        }
+      }
+    },
+    {
+      "label": "status",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"configured\": true,\n  \"appId\": \"e2e-app\",\n  \"hasAppSecret\": true,\n  \"sandbox\": false,\n  \"apiBase\": \"http://127.0.0.1:<PORT>\",\n  \"envPath\": \"<TMP>\\\\empty.env\",\n  \"stateFile\": \"<TMP>\\\\state.json\",\n  \"logFile\": \"<TMP>\\\\gateway.log\",\n  \"defaultModel\": \"gemini-4-neon-high\",\n  \"envModel\": \"gemini-4-hydrogen-high\",\n  \"effectiveGlobalModel\": \"gemini-4-neon-high\",\n  \"effectiveGlobalModelLabel\": \"Gemini 4 Neon (High)\",\n  \"allowedUsers\": [\n    \"D46A24819925CA0DF842F572358C8120\",\n    \"GUEST0000000000000000000000000001\"\n  ],\n  \"allowGroups\": true,\n  \"allowedGroups\": [],\n  \"availablePresets\": {\n    \"gemini-4-carbon-high\": \"Gemini 4 Carbon\",\n    \"gemini-4-neon-high\": \"Gemini 4 Neon\",\n    \"gemini-4-hydrogen-high\": \"Gemini 4 Hydrogen\",\n    \"claude-code-opus-high\": \"Claude 5.5 Opus\",\n    \"claude-code-sonnet-high\": \"Claude 5.5 Sonnet\",\n    \"claude-code-haiku-high\": \"Claude 5.5 Haiku\"\n  },\n  \"gateway\": {\n    \"state\": \"online\",\n    \"botName\": \"bot\",\n    \"botId\": \"b\",\n    \"connectedAt\": \"<ISO>\",\n    \"lastEventAt\": \"<ISO>\",\n    \"lastError\": null,\n    \"pid\": 0,\n    \"updatedAt\": \"<ISO>\"\n  },\n  \"chatCount\": 3,\n  \"inboxCount\": 3\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "chats",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"count\": 3,\n  \"chats\": [\n    {\n      \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n      \"type\": \"c2c\",\n      \"targetId\": \"D46A24819925CA0DF842F572358C8120\",\n      \"lastMsgId\": \"x1\",\n      \"lastMsgAt\": <MS>,\n      \"lastSender\": \"D46A24819925CA0DF842F572358C8120\",\n      \"lastPreview\": \"/ping\",\n      \"updatedAt\": <MS>,\n      \"memberNames\": {\n        \"D46A24819925CA0DF842F572358C8120\": \"主人大人\"\n      },\n      \"sentLog\": [\n        {\n          \"id\": \"sent-2\",\n          \"ts\": <MS>,\n          \"sender\": \"哈基米\",\n          \"kind\": \"text\",\n          \"preview\": \"哈基米在线！网关独立运行中，经 agy CLI 连接 (∠・ω< )⌒★\"\n        },\n        {\n          \"id\": \"sent-5\",\n          \"ts\": <MS>,\n          \"sender\": \"tester\",\n          \"kind\": \"text\",\n          \"preview\": \"你好，**世界**\"\n        },\n        {\n          \"id\": \"sent-6\",\n          \"ts\": <MS>,\n          \"sender\": \"tester\",\n          \"kind\": \"text\",\n          \"preview\": \"plain\"\n        },\n        {\n          \"id\": \"sent-7\",\n          \"ts\": <MS>,\n          \"sender\": \"tester\",\n          \"kind\": \"text\",\n          \"preview\": \"私下说\"\n        },\n        {\n          \"id\": \"sent-8\",\n          \"ts\": <MS>,\n          \"sender\": \"tester\",\n          \"kind\": \"card\",\n          \"preview\": \"标题\",\n          \"recalled\": true\n        }\n      ],\n      \"model\": \"zzz\",\n      \"history\": [],\n      \"historySeq\": 0,\n      \"conversationId\": null,\n      \"conversationModel\": null,\n      \"conversationsByModel\": {},\n      \"effectiveModel\": \"zzz\",\n      \"effectiveModelLabel\": \"zzz\"\n    },\n    {\n      \"chat_key\": \"c2c:SOMEONE\",\n      \"type\": \"c2c\",\n      \"targetId\": \"SOMEONE\",\n      \"model\": \"gemini-4-neon-high\",\n      \"updatedAt\": <MS>,\n      \"effectiveModel\": \"gemini-4-neon-high\",\n      \"effectiveModelLabel\": \"Gemini 4 Neon (High)\"\n    },\n    {\n      \"chat_key\": \"group:GROUP000000000000000000000000AAAA\",\n      \"type\": \"group\",\n      \"targetId\": \"GROUP000000000000000000000000AAAA\",\n      \"lastMsgId\": \"g-guest\",\n      \"lastMsgAt\": <MS>,\n      \"lastSender\": \"GUEST0000000000000000000000000001\",\n      \"lastPreview\": \"/ping\",\n      \"updatedAt\": <MS>,\n      \"memberMap\": {\n        \"D46A24819925CA0DF842F572358C8120\": \"群成员1\",\n        \"GUEST0000000000000000000000000001\": \"群成员2\"\n      },\n      \"sentLog\": [\n        {\n          \"id\": \"sent-3\",\n          \"ts\": <MS>,\n          \"sender\": \"哈基米\",\n          \"kind\": \"text\",\n          \"preview\": \"哈基米在线！网关独立运行中，经 agy CLI 连接 (∠・ω< )⌒★\"\n        },\n        {\n          \"id\": \"sent-4\",\n          \"ts\": <MS>,\n          \"sender\": \"哈基米\",\n          \"kind\": \"text\",\n          \"preview\": \"哈基米在线！网关独立运行中，经 agy CLI 连接 (∠・ω< )⌒★\"\n        }\n      ],\n      \"history\": [\n        {\n          \"seq\": 1,\n          \"role\": \"assistant\",\n          \"sender\": \"哈基米\",\n          \"text\": \"私下说\",\n          \"media\": [],\n          \"ts\": <MS>\n        }\n      ],\n      \"historySeq\": 1,\n      \"effectiveModel\": \"gemini-4-neon-high\",\n      \"effectiveModelLabel\": \"Gemini 4 Neon (High)\"\n    }\n  ]\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "get",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"found\": true,\n  \"message\": {\n    \"msgId\": \"x1\",\n    \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n    \"type\": \"c2c\",\n    \"targetId\": \"D46A24819925CA0DF842F572358C8120\",\n    \"senderId\": \"D46A24819925CA0DF842F572358C8120\",\n    \"senderLabel\": \"主人大人\",\n    \"content\": \"/ping\",\n    \"attachments\": [],\n    \"localMedia\": [],\n    \"msgIdx\": null,\n    \"refMsgIdx\": null,\n    \"quotedMessage\": null,\n    \"receivedAt\": <MS>\n  }\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "get-missing",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"found\": false,\n  \"msg_id\": \"nope\"\n}"
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "get-none",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"found\": false\n}"
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "model-chat",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"scope\": \"chat\",\n  \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"modelId\": \"gemini-4-carbon-low\",\n  \"displayName\": \"Gemini 4 Carbon (Low)\",\n  \"note\": \"Model updated live. Next QQ message will reuse the warm session for this model (if any) or carry over recent history automatically.\"\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "model-bad",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"scope\": \"global\",\n  \"modelId\": \"zzz\",\n  \"displayName\": \"zzz\",\n  \"note\": \"Global default model updated live. Chats without a per-chat model override will hot-switch on the next incoming message.\"\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "model-tier",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": false,\n  \"error\": \"Gemini 4 Carbon 没有 xhigh 档，可选：low / medium / high\",\n  \"availablePresets\": {\n    \"gemini-4-carbon-high\": \"Gemini 4 Carbon\",\n    \"gemini-4-neon-high\": \"Gemini 4 Neon\",\n    \"gemini-4-hydrogen-high\": \"Gemini 4 Hydrogen\",\n    \"claude-code-opus-high\": \"Claude 5.5 Opus\",\n    \"claude-code-sonnet-high\": \"Claude 5.5 Sonnet\",\n    \"claude-code-haiku-high\": \"Claude 5.5 Haiku\"\n  }\n}"
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "model-new-chat",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 13,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"scope\": \"chat\",\n  \"chat_key\": \"c2c:SOMEONE\",\n  \"modelId\": \"gemini-4-neon-high\",\n  \"displayName\": \"Gemini 4 Neon (High)\",\n  \"note\": \"Model updated live. Next QQ message will reuse the warm session for this model (if any) or carry over recent history automatically.\"\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "model-global",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 14,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"scope\": \"global\",\n  \"modelId\": \"gemini-4-neon-high\",\n  \"displayName\": \"Gemini 4 Neon (High)\",\n  \"note\": \"Global default model updated live. Chats without a per-chat model override will hot-switch on the next incoming message.\"\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "model-default",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 15,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"scope\": \"chat\",\n  \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"modelId\": null,\n  \"displayName\": \"默认模型\",\n  \"note\": \"Model updated live. Next QQ message will reuse the warm session for this model (if any) or carry over recent history automatically.\"\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "reply",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 16,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"type\": \"c2c\",\n  \"targetId\": \"D46A24819925CA0DF842F572358C8120\",\n  \"usedMsgId\": \"x1\",\n  \"chunksSent\": 1,\n  \"results\": [\n    {\n      \"ok\": true,\n      \"id\": \"sent-23\",\n      \"markdown\": true,\n      \"sanitized\": false,\n      \"passive\": false,\n      \"buttons\": true\n    }\n  ],\n  \"proactiveChunks\": 1,\n  \"repliesLeft\": 0\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "reply-plain",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 17,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"type\": \"c2c\",\n  \"targetId\": \"D46A24819925CA0DF842F572358C8120\",\n  \"usedMsgId\": \"x1\",\n  \"chunksSent\": 1,\n  \"results\": [\n    {\n      \"ok\": true,\n      \"id\": \"sent-24\",\n      \"markdown\": false,\n      \"sanitized\": false,\n      \"passive\": false,\n      \"buttons\": false\n    }\n  ],\n  \"proactiveChunks\": 1,\n  \"repliesLeft\": 0\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "reply-everyone",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 18,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "at_everyone only works when the owner asked for it."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "reply-private-c2c",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 19,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_reply\" failed: private_to_sender only applies in group chats."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "reply-private",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 20,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"chatKey\": \"group:GROUP000000000000000000000000AAAA\",\n  \"type\": \"group\",\n  \"targetId\": \"GROUP000000000000000000000000AAAA\",\n  \"privateTo\": \"D46A24819925CA0DF842F572358C8120\",\n  \"usedMsgId\": \"g1\",\n  \"chunksSent\": 1,\n  \"results\": [\n    {\n      \"ok\": true,\n      \"id\": \"sent-25\",\n      \"markdown\": false,\n      \"sanitized\": false,\n      \"passive\": true,\n      \"buttons\": false\n    }\n  ],\n  \"repliesLeft\": 2\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "reply-badkey",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 21,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_reply\" failed: Invalid chat_key \"nope\". Expected \"c2c:<openid>\" or \"group:<group_openid>\"."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "card",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 22,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"id\": \"sent-26\",\n  \"proactive\": true\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "card-bad-title",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 23,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_send_card\" failed: title must be 1-50 characters."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "card-http",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 24,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_send_card\" failed: url must be an https URL of at most 1024 characters."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "card-nokey",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 25,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "chat_key is required."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "card-private-c2c",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 26,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_send_card\" failed: private only applies in group chats."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "media-url",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 27,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_send_media\" failed: QQ files upload did not return file_info: {\"id\":\"sent-27\",\"ext_info\":{}}"
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "media-file",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 28,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_send_media\" failed: QQ files upload did not return file_info: {\"id\":\"sent-28\",\"ext_info\":{}}"
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "media-missing",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 29,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_send_media\" failed: Local media file not found: <TMP>\\missing.png"
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "media-none",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 30,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_send_media\" failed: Either file_path or url is required for qq_bot_send_media."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "image",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 31,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_upload_markdown_image\" failed: media-images/prepare failed: {\"id\":\"sent-29\",\"ext_info\":{}}"
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "image-type",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 32,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_upload_markdown_image\" failed: Only png, jpg, gif and webp images can be uploaded."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "sched-add",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 33,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"id\": \"<ID>\",\n  \"at\": \"<ISO>\"\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "sched-add-at",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 34,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_schedule\" failed: At most 30 days ahead."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "sched-add-soon",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 35,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_schedule\" failed: in_minutes must be at least 1."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "sched-add-badat",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 36,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_schedule\" failed: Give `at` as an ISO time with timezone (e.g. 2026-12-01T08:00:00+08:00) or `in_minutes`."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "sched-list",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 37,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"scheduled\": [\n    {\n      \"id\": \"<ID>\",\n      \"at\": \"<ISO>\",\n      \"persona\": \"tester\",\n      \"text\": \"提醒一下\"\n    },\n    {\n      \"id\": \"<ID>\",\n      \"at\": \"<ISO>\",\n      \"persona\": \"哈基米\",\n      \"text\": \"提醒一下\"\n    }\n  ]\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "sched-cancel",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 38,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"cancelled\": 0\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "sched-bad",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 39,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_schedule\" failed: action must be add, list or cancel."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "sched-guest",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 40,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_schedule\" failed: Only the bot administrator can use this (a permission, not a form of address). Tell the user it is limited to the 机器人管理员; do not call anyone 主人, and do not try to work around it."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "user",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 41,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-30\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "user-group",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-31\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-c2c",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 43,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_group_admin\" failed: Group administration only works in a group chat."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "admin-members",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 44,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-32\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-remove",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 45,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-33\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-bl-add",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 46,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-34\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-unmute",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 47,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-35\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-mute-none",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 48,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_group_admin\" failed: member_openid is required."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "admin-decline",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 49,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-36\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-strategy",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 50,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-37\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-white",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 51,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-38\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-list",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 52,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"id\": \"sent-39\",\n  \"ext_info\": {}\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "admin-bad",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 53,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_group_admin\" failed: Unknown action \"explode\". One of: members, member_info, remove, blacklist, blacklist_add, blacklist_del, mute_status, mute, unmute, join_requests, join_approve, join_decline, join_strategy_list, join_strategy_create, join_strategy_whitelist"
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "admin-guest",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 54,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_group_admin\" failed: Only the bot administrator can use this (a permission, not a form of address). Tell the user it is limited to the 机器人管理员; do not call anyone 主人, and do not try to work around it."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "recall-mine",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 55,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"ok\": true,\n  \"chatKey\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"messageId\": \"sent-26\"\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "recall-other",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 56,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool \"qq_bot_recall\" failed: Only the bot administrator can use this (a permission, not a form of address). Tell the user it is limited to the 机器人管理员; do not call anyone 主人, and do not try to work around it."
+            }
+          ],
+          "isError": true
+        }
+      }
+    },
+    {
+      "label": "reset",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 57,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"chat_key\": \"c2c:D46A24819925CA0DF842F572358C8120\",\n  \"reset\": true,\n  \"existed\": true\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "reset-missing",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 58,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"chat_key\": \"c2c:NOBODY\",\n  \"reset\": true,\n  \"existed\": false\n}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "unknown",
+      "answer": {
+        "jsonrpc": "2.0",
+        "id": 59,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Unknown tool: qq_bot_nothing"
+            }
+          ],
+          "isError": true
+        }
+      }
+    }
+  ]
+}

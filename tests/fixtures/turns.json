@@ -1,0 +1,80 @@
+{
+  "t-sonnet": [
+    {
+      "method": "POST",
+      "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages",
+      "body": {
+        "msg_type": 0,
+        "content": "已切换到 Claude Sonnet 5.5 (High) 直连。与 Gemini 的聊天记录互不相通，发 /model default 可恢复默认模型。",
+        "msg_id": "t-sonnet",
+        "msg_seq": 1
+      }
+    }
+  ],
+  "t-claude-1": [
+    {
+      "method": "POST",
+      "url": "/v2/users/D46A24819925CA0DF842F572358C8120/stream_messages",
+      "body": {
+        "input_mode": "append",
+        "input_state": 10,
+        "index": 0,
+        "content_type": "markdown",
+        "content_raw": "Claude 假装回答：你好呀",
+        "msg_id": "t-claude-1",
+        "msg_seq": 1
+      }
+    }
+  ],
+  "t-claude-2": [
+    {
+      "method": "POST",
+      "url": "/v2/users/D46A24819925CA0DF842F572358C8120/stream_messages",
+      "body": {
+        "input_mode": "append",
+        "input_state": 10,
+        "index": 0,
+        "content_type": "markdown",
+        "content_raw": "Claude 假装回答：再来一句，长一点的回答也要完整地流式发出去",
+        "msg_id": "t-claude-2",
+        "msg_seq": 1
+      }
+    }
+  ],
+  "t-default": [
+    {
+      "method": "POST",
+      "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages",
+      "body": {
+        "msg_type": 0,
+        "content": "已热切换当前模型 -> Gemini 4 Hydrogen (High) [gemini-4-hydrogen-high]\n下条消息会自动继承最近聊天记录开启新模型会话！ (∠・ω< )⌒★",
+        "msg_id": "t-default",
+        "msg_seq": 1
+      }
+    }
+  ],
+  "t-gemini": [
+    {
+      "method": "POST",
+      "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages",
+      "body": {
+        "msg_type": 0,
+        "content": "假装的回答：在吗",
+        "msg_id": "t-gemini",
+        "msg_seq": 1
+      }
+    }
+  ],
+  "t-status": [
+    {
+      "method": "POST",
+      "url": "/v2/users/D46A24819925CA0DF842F572358C8120/messages",
+      "body": {
+        "msg_type": 0,
+        "content": "故障极其猫运行中 (v1.8)\nGateway: online\n你的称呼: 主人大人\n当前模型: Gemini 4 Hydrogen (High) (gemini-4-hydrogen-high)\n已记录消息轮次: 2\n暖缓存模型数: 1 (gemini-4-hydrogen-high)\n当前绑定会话: fake-conv-X\n任务: 空闲\n常驻进程: pid N，空闲，已处理 1 轮",
+        "msg_id": "t-status",
+        "msg_seq": 1
+      }
+    }
+  ]
+}

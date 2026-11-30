@@ -1,0 +1,76 @@
+{
+  "items": [
+    {
+      "type": "menu",
+      "name": "Claude",
+      "sub_menu_items": [
+        {
+          "type": "send_message",
+          "name": "5.5 Opus",
+          "send_message": "/model claude"
+        },
+        {
+          "type": "send_message",
+          "name": "5.5 Sonnet",
+          "send_message": "/model claude-sonnet"
+        },
+        {
+          "type": "send_message",
+          "name": "5.5 Haiku",
+          "send_message": "/model haiku"
+        }
+      ]
+    },
+    {
+      "type": "menu",
+      "name": "推理等级",
+      "sub_menu_items": [
+        {
+          "type": "send_message",
+          "name": "low",
+          "send_message": "/effort low"
+        },
+        {
+          "type": "send_message",
+          "name": "medium",
+          "send_message": "/effort medium"
+        },
+        {
+          "type": "send_message",
+          "name": "high",
+          "send_message": "/effort high"
+        },
+        {
+          "type": "send_message",
+          "name": "xhigh",
+          "send_message": "/effort xhigh"
+        },
+        {
+          "type": "send_message",
+          "name": "max",
+          "send_message": "/effort max"
+        }
+      ]
+    },
+    {
+      "type": "send_message",
+      "name": "状态",
+      "send_message": "/status"
+    },
+    {
+      "type": "send_message",
+      "name": "新对话",
+      "send_message": "/new"
+    },
+    {
+      "type": "send_message",
+      "name": "停止",
+      "send_message": "/stop"
+    },
+    {
+      "type": "send_message",
+      "name": "撤回",
+      "send_message": "/撤回"
+    }
+  ]
+}

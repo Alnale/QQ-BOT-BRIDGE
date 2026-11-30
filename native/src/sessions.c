@@ -1,0 +1,1004 @@
+#include "instance.h"
+#include "sessions.h"
+#include "fsx.h"
+#include "rt.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#define LOG_LIMIT 200
+#define KEEP_EXITED 8
+
+void (*cli_on_change)(void);
+void (*cli_on_log)(const char *sessionId, const Jv *entry);
+void (*cli_on_delta)(const char *sessionId, const char *text);
+
+// ---------------------------------------------------------------------------------------------
+// adapters
+// ---------------------------------------------------------------------------------------------
+
+typedef struct {
+  bool sawText, needGap; // claude: a new assistant message after tool use gets a blank line
+} ParseState;
+
+typedef struct {
+  char *init, *text, *tool;
+  bool hasResult, ok, hasDuration;
+  char *resText, *error, *convId;
+  double durationMs;
+} Parsed;
+
+typedef struct {
+  char *bin;
+  char **args;
+  size_t nargs;
+  char *cwd;
+  bool stripQQ; // drop QQ_* variables from the environment (claude)
+} SpawnSpec;
+
+typedef struct Session Session;
+
+typedef struct {
+  const char *name;
+  bool (*spawnSpec)(const Session *s, const Config *cfg, SpawnSpec *out, char **err);
+  char *(*encode)(const char *text);
+  void (*parse)(const Jv *ev, ParseState *st, Parsed *out);
+} Adapter;
+
+static void add_arg(SpawnSpec *sp, const char *a) {
+  char **n = talloc((sp->nargs + 1) * sizeof *n);
+  if (sp->nargs) memcpy(n, sp->args, sp->nargs * sizeof *n);
+  n[sp->nargs++] = tdup(a);
+  sp->args = n;
+}
+
+static char *env_or(const char *key) {
+  wchar_t *wk = u8_to_w(key), buf[1024];
+  DWORD n = GetEnvironmentVariableW(wk, buf, 1024);
+  free(wk);
+  return n && n < 1024 ? tkeep(w_to_u8(buf)) : NULL;
+}
+
+// ---- agy (Gemini) ----
+
+char *agy_bin(const Config *cfg) {
+  if (*cfg->agyBin) return cfg->agyBin;
+  char *lad = env_or("LOCALAPPDATA");
+  if (!lad) lad = tfmt("%s\\AppData\\Local", env_or("USERPROFILE") ? env_or("USERPROFILE") : "C:\\");
+  char *local = tfmt("%s\\agy\\bin\\agy.exe", lad);
+  return file_exists(local) ? local : tdup("agy");
+}
+
+static bool agy_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err);
+static char *agy_encode(const char *text) {
+  Jv *o = jv_obj(), *m = jv_obj();
+  jv_sets(o, "event", "user");
+  jv_sets(m, "role", "user");
+  jv_sets(m, "content", text);
+  jv_set(o, "message", m);
+  char *s = tkeep(jv_stringify(o, 0));
+  jv_free(o);
+  return s;
+}
+
+static void agy_parse(const Jv *ev, ParseState *st, Parsed *out) {
+  (void)st;
+  const char *event = jv_gets(ev, "event", "");
+  if (str_eq(event, "init")) {
+    const char *c = jv_gets(ev, "conversation_id", NULL);
+    if (c && *c) out->init = tdup(c);
+    return;
+  }
+  if (str_eq(event, "step_update") && jv_truthy(jv_get(ev, "step_update"))) {
+    Jv *u = jv_get(ev, "step_update");
+    const char *type = jv_gets(u, "step_type", "");
+    const char *delta = jv_gets(u, "text_delta", NULL);
+    if (str_eq(type, "agent_response") && delta && *delta) out->text = tdup(delta);
+    else if (str_eq(type, "tool") && str_eq(jv_gets(u, "state", NULL), "ACTIVE")) {
+      Jv *info = jv_get(u, "tool_info");
+      Jv *p = jv_get(info, "parameters");
+      const char *tool = jv_gets(p, "ToolName", NULL), *server = jv_gets(p, "ServerName", NULL);
+      char *name = NULL;
+      if (tool && *tool) name = tfmt("%s/%s", server && *server ? server : "mcp", tool);
+      else {
+        const char *n = jv_gets(u, "tool_name", NULL);
+        if (!n || !*n) n = jv_gets(info, "name", NULL);
+        if (n && *n) name = tdup(n);
+      }
+      if (name) out->tool = tfmt("工具：%s", name);
+    }
+    return;
+  }
+  if (str_eq(event, "result") && jv_truthy(jv_get(ev, "result"))) {
+    Jv *r = jv_get(ev, "result");
+    out->hasResult = true;
+    out->ok = str_eq(jv_gets(r, "status", NULL), "SUCCESS");
+    out->resText = tdup(jv_gets(r, "response", ""));
+    const char *e = jv_gets(r, "error", NULL);
+    if (!e || !*e) e = jv_gets(r, "response", NULL);
+    if (!e || !*e) e = jv_gets(r, "status", "");
+    out->error = tdup(e);
+    out->hasDuration = true;
+    out->durationMs = round(jv_getn(r, "duration_seconds", 0) * 1000);
+    const char *c = jv_gets(r, "conversation_id", NULL);
+    out->convId = c && *c ? tdup(c) : NULL;
+  }
+}
+
+static const Adapter AGY = {"agy", agy_spec, agy_encode, agy_parse};
+
+// ---- claude ----
+
+static char *claude_bin(const Config *cfg) {
+  if (*cfg->claudeBin) return cfg->claudeBin;
+  char *home = env_or("USERPROFILE");
+  char *local = tfmt("%s\\.local\\bin\\claude.exe", home ? home : "C:\\");
+  return file_exists(local) ? local : tdup("claude");
+}
+
+// The persona file: next to the exe, or where the Node version kept it.
+static char *system_prompt_file(void) {
+  char *mine = tkeep(path_join(PROJECT_DIR, "claude-system-prompt.md"));
+  return file_exists(mine) ? mine : tkeep(path_join(PROJECT_DIR, "app\\claude-system-prompt.md"));
+}
+
+static char *claude_encode(const char *text) {
+  Jv *o = jv_obj(), *m = jv_obj();
+  jv_sets(o, "type", "user");
+  jv_sets(m, "role", "user");
+  jv_sets(m, "content", text);
+  jv_set(o, "message", m);
+  char *s = tkeep(jv_stringify(o, 0));
+  jv_free(o);
+  return s;
+}
+
+static void claude_parse(const Jv *ev, ParseState *st, Parsed *out) {
+  const char *type = jv_gets(ev, "type", "");
+  if (str_eq(type, "system") && str_eq(jv_gets(ev, "subtype", NULL), "init")) {
+    const char *sid = jv_gets(ev, "session_id", NULL);
+    if (sid && *sid) out->init = tdup(sid);
+    return;
+  }
+  if (str_eq(type, "stream_event") && jv_truthy(jv_get(ev, "event"))) {
+    Jv *e = jv_get(ev, "event");
+    const char *et = jv_gets(e, "type", "");
+    if (str_eq(et, "message_start") && st->sawText) st->needGap = true;
+    Jv *d = jv_get(e, "delta");
+    const char *t = jv_gets(d, "text", NULL);
+    if (str_eq(et, "content_block_delta") && str_eq(jv_gets(d, "type", NULL), "text_delta") && t && *t) {
+      out->text = tfmt("%s%s", st->needGap ? "\n\n" : "", t);
+      st->needGap = false;
+      st->sawText = true;
+    }
+    return;
+  }
+  if (str_eq(type, "assistant")) {
+    Jv *content = jv_get(jv_get(ev, "message"), "content");
+    char **names = talloc((jv_len(content) + 1) * sizeof *names);
+    size_t n = 0;
+    for (size_t i = 0; i < jv_len(content); i++)
+      if (str_eq(jv_gets(content->items[i], "type", NULL), "tool_use")) names[n++] = tdup(jv_gets(content->items[i], "name", ""));
+    if (n) out->tool = tfmt("工具：%s", tjoin(names, n, ", "));
+    return;
+  }
+  if (str_eq(type, "result")) {
+    st->sawText = st->needGap = false;
+    out->hasResult = true;
+    out->ok = str_eq(jv_gets(ev, "subtype", NULL), "success") && !jv_getb(ev, "is_error");
+    const char *res = jv_gets(ev, "result", NULL);
+    out->resText = tdup(res ? res : "");
+    char *parts[64];
+    size_t n = 0;
+    if (res && *res) parts[n++] = (char *)res;
+    Jv *errs = jv_get(ev, "errors");
+    for (size_t i = 0; i < jv_len(errs) && n < 63; i++) {
+      const char *e = jv_gets(errs->items[i], NULL, NULL);
+      char num[40];
+      if (!e && jv_is(errs->items[i], JV_NUM)) e = (jv_fmt_num(errs->items[i]->n, num), tdup(num));
+      if (e && *e) parts[n++] = (char *)e;
+    }
+    out->error = n ? tjoin(parts, n, " ") : tdup(jv_gets(ev, "subtype", ""));
+    Jv *dur = jv_get(ev, "duration_ms");
+    out->hasDuration = jv_is(dur, JV_NUM);
+    out->durationMs = out->hasDuration ? dur->n : 0;
+    const char *sid = jv_gets(ev, "session_id", NULL);
+    out->convId = sid && *sid ? tdup(sid) : NULL;
+  }
+}
+
+static bool claude_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err);
+static const Adapter CLAUDE = {"claude", claude_spec, claude_encode, claude_parse};
+
+// ---------------------------------------------------------------------------------------------
+// one session
+// ---------------------------------------------------------------------------------------------
+
+typedef struct {
+  RtSignal sig;
+  bool finished, ok;
+  const char *kind;
+  char *error, *text, *convId; // heap, handed to the caller as temporaries
+  double durationMs;
+  int64_t startedAt;
+  double timeoutSec;
+  char *msgId; // heap
+  Buf streamed;
+  void (*onText)(void *, const char *);
+  void (*onInit)(void *, const char *);
+  void *ctx;
+} Current;
+
+struct Session {
+  char id[9];
+  char *key, *chatKey, *label, *model, *convId; // heap
+  const Adapter *ad;
+  bool resume;
+  const char *state; // new -> starting -> idle <-> busy -> exited
+  int turns, refs;
+  int64_t startedAt, lastActiveAt;
+  Jv *exitInfo, *log;
+  Current *cur;
+  ParseState ps;
+  HANDLE proc, job, stdinW, stdoutR, stderrR;
+  DWORD pid;
+  const char *stopReason;
+  Buf errTail;
+  bool stdoutDone;
+  RtSignal ioSig;
+  struct Session *next; // in the live or the exited list
+};
+
+static Session *g_live, *g_exited;
+static int64_t g_idleMs = 15 * 60000;
+static int g_maxResident = 4;
+
+static void session_unref(Session *s) {
+  if (--s->refs) return;
+  free(s->key);
+  free(s->chatKey);
+  free(s->label);
+  free(s->model);
+  free(s->convId);
+  jv_free(s->exitInfo);
+  jv_free(s->log);
+  buf_free(&s->errTail);
+  if (s->stdinW) CloseHandle(s->stdinW);
+  if (s->stdoutR) CloseHandle(s->stdoutR);
+  if (s->stderrR) CloseHandle(s->stderrR);
+  if (s->proc) CloseHandle(s->proc);
+  if (s->job) CloseHandle(s->job);
+  free(s);
+}
+
+static void emit_change(void) {
+  if (cli_on_change) cli_on_change();
+}
+
+// How many log lines one session keeps in memory (QQ_CLI_LOG_LIMIT overrides it for tests).
+static int log_limit(void) {
+  static int limit = -1;
+  if (limit < 0) {
+    char *v = env_or("QQ_CLI_LOG_LIMIT");
+    int n = v && *v ? atoi(v) : 0;
+    limit = n > 0 ? n : LOG_LIMIT;
+  }
+  return limit;
+}
+
+static void add_log(Session *s, const char *kind, const char *text) {
+  Jv *e = jv_obj();
+  jv_setn(e, "ts", (double)now_ms());
+  jv_sets(e, "kind", kind);
+  wchar_t *w = u8_to_w(text ? text : "");
+  if (wcslen(w) > 8000) w[8000] = 0; // .slice(0, 8000)
+  jv_set(e, "text", jv_str_own(w_to_u8(w)));
+  free(w);
+  jv_push(s->log, e);
+  while (s->log->len > (size_t)log_limit()) jv_free(jv_remove(s->log, 0));
+  if (cli_on_log) cli_on_log(s->id, e);
+}
+
+static void list_remove(Session **list, Session *s) {
+  for (Session **p = list; *p; p = &(*p)->next)
+    if (*p == s) {
+      *p = s->next;
+      s->next = NULL;
+      return;
+    }
+}
+
+static bool in_list(Session *list, Session *s) {
+  for (; list; list = list->next)
+    if (list == s) return true;
+  return false;
+}
+
+// An exited session leaves the live list for the short history the console shows.
+static void retire(Session *s) {
+  if (in_list(g_live, s)) {
+    list_remove(&g_live, s);
+  } else {
+    s->refs++; // the live list had already let go (replaced); the history takes its own reference
+  }
+  s->next = g_exited;
+  g_exited = s;
+  int n = 0;
+  for (Session **p = &g_exited; *p;) {
+    if (++n > KEEP_EXITED) {
+      Session *old = *p;
+      *p = old->next;
+      session_unref(old);
+    } else {
+      p = &(*p)->next;
+    }
+  }
+}
+
+static void set_state(Session *s, const char *state) {
+  s->state = state;
+  if (str_eq(state, "exited")) retire(s);
+  emit_change();
+}
+
+static bool is_no_session(const char *detail) {
+  char *l = tlower(detail ? detail : "");
+  if (strstr(l, "no conversation found")) return true;
+  const char *c = strstr(l, "conversation ");
+  return c && strstr(c, "not found");
+}
+
+static void finish_current(Session *s, bool ok, const char *kind, const char *error, const char *text, const char *convId, double durationMs) {
+  Current *c = s->cur;
+  s->cur = NULL;
+  c->finished = true;
+  c->ok = ok;
+  c->kind = kind;
+  c->error = error ? xstrdup(error) : NULL;
+  c->text = xstrdup(text ? text : "");
+  c->convId = convId ? xstrdup(convId) : NULL;
+  c->durationMs = durationMs;
+  rt_signal(&c->sig);
+}
+
+static void finish_turn(Session *s, const Parsed *r) {
+  Current *c = s->cur;
+  if (!c) return;
+  s->turns++;
+  s->lastActiveAt = now_ms();
+  if (r->convId) {
+    free(s->convId);
+    s->convId = xstrdup(r->convId);
+  }
+  char *text = ttrim(r->resText ? r->resText : (c->streamed.p ? c->streamed.p : ""));
+  if (*text) add_log(s, "out", text);
+  bool ok = r->ok;
+  double dur = r->hasDuration ? r->durationMs : (double)(now_ms() - c->startedAt);
+  if (!ok) {
+    const char *e = r->error && *r->error ? r->error : *text ? text : "未知错误";
+    char *detail = tslice(e, 300);
+    add_log(s, "err", tfmt("本轮失败：%s", detail));
+    if (!str_eq(s->state, "exited")) set_state(s, "idle");
+    finish_current(s, false, is_no_session(detail) ? "no_session" : "failed", detail, text, s->convId, dur);
+    return;
+  }
+  if (!str_eq(s->state, "exited")) set_state(s, "idle");
+  finish_current(s, true, NULL, NULL, text, s->convId, dur);
+}
+
+#define CLI_OUTPUT_LIMIT (16u * 1024 * 1024)
+static bool session_kill(Session *s, const char *reason);
+
+static void on_event(Session *s, const Jv *ev) {
+  Parsed r = {0};
+  s->ad->parse(ev, &s->ps, &r);
+  if (r.init && !str_eq(r.init, s->convId)) {
+    free(s->convId);
+    s->convId = xstrdup(r.init);
+    add_log(s, "sys", tfmt("会话 %s", r.init));
+    emit_change();
+  }
+  if (r.init && s->cur && s->cur->onInit) s->cur->onInit(s->cur->ctx, r.init);
+  if (r.text && s->cur) {
+    if (strlen(r.text) > CLI_OUTPUT_LIMIT - s->cur->streamed.len) {
+      session_kill(s, "output_limit");
+      return;
+    }
+    buf_puts(&s->cur->streamed, r.text);
+    if (cli_on_delta) cli_on_delta(s->id, r.text);
+    if (s->cur->onText) s->cur->onText(s->cur->ctx, r.text);
+  }
+  if (r.tool) add_log(s, "tool", r.tool);
+  if (r.hasResult) finish_turn(s, &r);
+}
+
+static void on_exit(Session *s, long code, bool hasCode, const char *why) {
+  if (str_eq(s->state, "exited")) return;
+  jv_free(s->exitInfo);
+  s->exitInfo = jv_obj();
+  jv_set(s->exitInfo, "code", hasCode ? jv_num((double)code) : jv_null());
+  jv_setn(s->exitInfo, "at", (double)now_ms());
+  const char *reason = s->stopReason ? s->stopReason : why && *why ? why : tfmt("退出码 %ld", code);
+  jv_sets(s->exitInfo, "reason", reason);
+  add_log(s, "sys", tfmt("进程结束：%s", reason));
+  Current *c = s->cur;
+  if (c) {
+    if (str_eq(s->stopReason, "user")) finish_current(s, false, "stopped", "已被 /stop 停止", "", s->convId, 0);
+    else if (str_eq(s->stopReason, "output_limit")) finish_current(s, false, "failed", "CLI 输出超过 16 MiB", "", s->convId, 0);
+    else if (str_eq(s->stopReason, "timeout")) {
+      char num[40];
+      jv_fmt_num(c->timeoutSec, num);
+      finish_current(s, false, "timeout", tfmt("超过 %s 秒没有完成", num), "", s->convId, 0);
+    } else {
+      char *tail = ttrim(s->errTail.len ? s->errTail.p : why && *why ? why : tfmt("进程意外退出（退出码 %ld）", code));
+      wchar_t *w = u8_to_w(tail);
+      size_t n = wcslen(w);
+      char *detail = tkeep(w_to_u8(n > 300 ? w + n - 300 : w)); // .slice(-300)
+      free(w);
+      finish_current(s, false, is_no_session(detail) ? "no_session" : "exited", detail, "", s->convId, 0);
+    }
+  }
+  set_state(s, "exited"); // transfer the live-list reference to history after completing the turn
+}
+
+// ---- process plumbing ----
+
+// One argument quoted for CommandLineToArgvW / the MSVC runtime.
+static void quote_arg(Buf *b, const char *a) {
+  if (*a && !strpbrk(a, " \t\n\v\"")) {
+    buf_puts(b, a);
+    return;
+  }
+  buf_putc(b, '"');
+  for (const char *p = a;; p++) {
+    size_t bs = 0;
+    while (*p == '\\') p++, bs++;
+    if (!*p) {
+      for (size_t i = 0; i < bs * 2; i++) buf_putc(b, '\\');
+      break;
+    }
+    if (*p == '"') {
+      for (size_t i = 0; i < bs * 2 + 1; i++) buf_putc(b, '\\');
+      buf_putc(b, '"');
+    } else {
+      for (size_t i = 0; i < bs; i++) buf_putc(b, '\\');
+      buf_putc(b, *p);
+    }
+  }
+  buf_putc(b, '"');
+}
+
+// The parent's environment without the variables the CLI must not see.
+static wchar_t *child_env(bool stripQQ) {
+  wchar_t *all = GetEnvironmentStringsW();
+  size_t cap = 4096, len = 0;
+  wchar_t *out = xmalloc(cap * sizeof *out);
+  for (wchar_t *p = all; *p; p += wcslen(p) + 1) {
+    size_t n = wcslen(p);
+    bool drop = _wcsnicmp(p, L"CLAUDECODE=", 11) == 0 || _wcsnicmp(p, L"CLAUDE_CODE_", 12) == 0 || (stripQQ && _wcsnicmp(p, L"QQ_", 3) == 0);
+    if (drop) continue;
+    while (len + n + 2 > cap) out = xrealloc(out, (cap *= 2) * sizeof *out);
+    memcpy(out + len, p, (n + 1) * sizeof *out);
+    len += n + 1;
+  }
+  out[len] = 0;
+  FreeEnvironmentStringsW(all);
+  return out;
+}
+
+static char *find_node(void) {
+  wchar_t path[MAX_PATH];
+  if (SearchPathW(NULL, L"node.exe", NULL, MAX_PATH, path, NULL)) return tkeep(w_to_u8(path));
+  return tdup("node");
+}
+
+static bool spawn_process(Session *s, const SpawnSpec *sp, char **err) {
+  bool script = str_ends(tlower(sp->bin), ".js") || str_ends(tlower(sp->bin), ".mjs");
+  Buf cmd = {0};
+  quote_arg(&cmd, script ? find_node() : sp->bin);
+  if (script) {
+    buf_putc(&cmd, ' ');
+    quote_arg(&cmd, sp->bin);
+  }
+  for (size_t i = 0; i < sp->nargs; i++) {
+    buf_putc(&cmd, ' ');
+    quote_arg(&cmd, sp->args[i]);
+  }
+  SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+  HANDLE inR = NULL, inW = NULL, outR = NULL, outW = NULL, errR = NULL, errW = NULL;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim = {0};
+  lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  HANDLE job = CreateJobObjectW(NULL, NULL);
+  bool ok = job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim) &&
+            CreatePipe(&inR, &inW, &sa, 1 << 20) && CreatePipe(&outR, &outW, &sa, 1 << 20) &&
+            CreatePipe(&errR, &errW, &sa, 1 << 16);
+  DWORD error = GetLastError();
+  PROCESS_INFORMATION pi = {0};
+  if (ok) {
+    HANDLE inherit[] = {inR, outW, errW};
+    wchar_t *command = u8_to_w(cmd.p), *cwd = u8_to_w(sp->cwd), *env = child_env(sp->stripQQ);
+    ok = SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0) && SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0) &&
+         SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0) &&
+         start_in_job(job, NULL, command, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env, cwd, inherit, &pi);
+    error = GetLastError();
+    free(command); free(cwd); free(env);
+  }
+  buf_free(&cmd);
+  if (inR) CloseHandle(inR);
+  if (outW) CloseHandle(outW);
+  if (errW) CloseHandle(errW);
+  if (!ok) {
+    if (inW) CloseHandle(inW);
+    if (outR) CloseHandle(outR);
+    if (errR) CloseHandle(errR);
+    if (job) CloseHandle(job);
+    *err = tfmt("spawn %s failed (Windows %lu)", sp->bin, error);
+    return false;
+  }
+  s->job = job;
+  CloseHandle(pi.hThread);
+  s->proc = pi.hProcess;
+  s->pid = pi.dwProcessId;
+  s->stdinW = inW;
+  s->stdoutR = outR;
+  s->stderrR = errR;
+  return true;
+}
+
+static void stdout_task(void *p) {
+  Session *s = p;
+  Buf line = {0};
+  char chunk[65536];
+  for (;;) {
+    DWORD got = 0;
+    rt_yield_begin();
+    BOOL ok = ReadFile(s->stdoutR, chunk, sizeof chunk, &got, NULL);
+    rt_yield_end();
+    if (!ok || !got) break;
+    if (line.len + got > CLI_OUTPUT_LIMIT) {
+      session_kill(s, "output_limit");
+      break;
+    }
+    buf_put(&line, chunk, got);
+    char *nl;
+    size_t start = 0;
+    while ((nl = memchr(line.p + start, '\n', line.len - start))) {
+      char *one = ttrim(tndup(line.p + start, (size_t)(nl - (line.p + start))));
+      start = (size_t)(nl - line.p) + 1;
+      if (!*one) continue;
+      Jv *ev = jv_parse(one);
+      if (ev) on_event(s, ev);
+      else add_log(s, "out", one);
+      jv_free(ev);
+    }
+    memmove(line.p, line.p + start, line.len - start);
+    line.len -= start;
+    line.p[line.len] = 0;
+    if (!line.len && line.cap > 1024*1024) buf_free(&line);
+    tmp_reset();
+  }
+  buf_free(&line);
+  CloseHandle(s->stdoutR);
+  s->stdoutR = NULL;
+  s->stdoutDone = true;
+  rt_signal(&s->ioSig);
+  session_unref(s);
+}
+
+static void stderr_task(void *p) {
+  Session *s = p;
+  char chunk[8192];
+  for (;;) {
+    DWORD got = 0;
+    rt_yield_begin();
+    BOOL ok = ReadFile(s->stderrR, chunk, sizeof chunk, &got, NULL);
+    rt_yield_end();
+    if (!ok || !got) break;
+    char *text = tndup(chunk, got);
+    buf_puts(&s->errTail, text);
+    if (s->errTail.len > 2000) { // keep the last 2000 bytes, starting at a character boundary
+      size_t cut = s->errTail.len - 2000;
+      while (cut < s->errTail.len && ((unsigned char)s->errTail.p[cut] & 0xC0) == 0x80) cut++;
+      memmove(s->errTail.p, s->errTail.p + cut, s->errTail.len - cut);
+      s->errTail.len -= cut;
+      s->errTail.p[s->errTail.len] = 0;
+    }
+    for (char *l = strtok(text, "\r\n"); l; l = strtok(NULL, "\r\n")) add_log(s, "err", l);
+    tmp_reset();
+  }
+  CloseHandle(s->stderrR);
+  s->stderrR = NULL;
+  session_unref(s);
+}
+
+static void exit_task(void *p) {
+  Session *s = p;
+  DWORD code = 0;
+  rt_yield_begin();
+  WaitForSingleObject(s->proc, INFINITE);
+  GetExitCodeProcess(s->proc, &code);
+  rt_yield_end();
+  // What it printed just before exiting is read first (a last answer must not look like a crash).
+  uint64_t deadline = mono_ms() + 1500;
+  while (!s->stdoutDone && mono_ms() < deadline) {
+    uint64_t seen = s->ioSig.gen;
+    if (s->stdoutDone) break;
+    rt_wait(&s->ioSig, seen, 100);
+  }
+  on_exit(s, (long)code, true, NULL);
+  TerminateJobObject(s->job, 1); // whatever it left running (its own MCP servers) goes with it
+  CloseHandle(s->job); s->job = NULL;
+  CloseHandle(s->proc); s->proc = NULL;
+  if (s->stdinW) { CloseHandle(s->stdinW); s->stdinW = NULL; }
+  session_unref(s);
+}
+
+static void session_start(Session *s, const Config *cfg) {
+  SpawnSpec sp = {0};
+  char *err = NULL;
+  s->startedAt = s->lastActiveAt = now_ms();
+  set_state(s, "starting");
+  if (!s->ad->spawnSpec(s, cfg, &sp, &err)) {
+    on_exit(s, 0, false, tfmt("无法启动：%s", err));
+    return;
+  }
+  Buf shown = {0};
+  for (size_t i = 0; i < sp.nargs; i++)
+    if (strlen(sp.args[i]) < 60) buf_printf(&shown, " %s", sp.args[i]);
+  add_log(s, "sys", tfmt("启动 %s：%s%s", s->ad->name, sp.bin, shown.p ? shown.p : ""));
+  buf_free(&shown);
+  if (!spawn_process(s, &sp, &err)) {
+    on_exit(s, 0, false, tfmt("无法启动：%s", err));
+    return;
+  }
+  s->refs += 3;
+  rt_spawn("cli-stdout", stdout_task, s);
+  rt_spawn("cli-stderr", stderr_task, s);
+  rt_spawn("cli-exit", exit_task, s);
+  if (str_eq(s->state, "starting")) set_state(s, "idle");
+}
+
+static bool session_kill(Session *s, const char *reason) {
+  if (str_eq(s->state, "exited")) return false;
+  s->stopReason = reason;
+  if (s->job) TerminateJobObject(s->job, 1);
+  return true;
+}
+
+static void close_later(void *p) {
+  Session *s = p;
+  rt_sleep(5000);
+  if (!str_eq(s->state, "exited") && s->job) TerminateJobObject(s->job, 1);
+  session_unref(s);
+}
+
+// Lets the CLI finish and exit on its own (end of input), then makes sure it is gone.
+static void session_close(Session *s, const char *reason) {
+  if (str_eq(s->state, "exited")) return;
+  s->stopReason = reason;
+  if (s->stdinW) {
+    CloseHandle(s->stdinW);
+    s->stdinW = NULL;
+  }
+  s->refs++;
+  rt_spawn("cli-close", close_later, s);
+}
+
+static Jv *session_info(const Session *s) {
+  Jv *o = jv_obj();
+  jv_sets(o, "id", s->id);
+  jv_sets(o, "key", s->key);
+  jv_sets(o, "backend", s->ad->name);
+  jv_sets(o, "chatKey", s->chatKey);
+  jv_sets(o, "label", s->label ? s->label : "");
+  jv_set(o, "model", s->model ? jv_str(s->model) : jv_null());
+  jv_set(o, "convId", s->convId ? jv_str(s->convId) : jv_null());
+  jv_set(o, "pid", s->pid ? jv_num(s->pid) : jv_null());
+  jv_sets(o, "state", s->state);
+  jv_setn(o, "turns", s->turns);
+  jv_set(o, "startedAt", s->startedAt ? jv_num((double)s->startedAt) : jv_null());
+  jv_setn(o, "lastActiveAt", (double)s->lastActiveAt);
+  jv_set(o, "busySince", s->cur ? jv_num((double)s->cur->startedAt) : jv_null());
+  jv_set(o, "busyMsgId", s->cur && s->cur->msgId ? jv_str(s->cur->msgId) : jv_null());
+  jv_set(o, "exit", s->exitInfo ? jv_clone(s->exitInfo) : jv_null());
+  return o;
+}
+
+// One turn. The manager makes sure turns of one session do not overlap.
+static CliResult session_run(Session *s, const CliRunOpts *o) {
+  CliResult r = {0};
+  if (str_eq(s->state, "exited")) {
+    r.kind = "exited";
+    r.error = tdup("进程已结束");
+    return r;
+  }
+  Current c = {0};
+  rt_signal_init(&c.sig);
+  c.startedAt = now_ms();
+  c.timeoutSec = o->timeoutSec > 0 ? o->timeoutSec : 900;
+  c.msgId = o->msgId ? xstrdup(o->msgId) : NULL;
+  c.onText = o->onText;
+  c.onInit = o->onInit;
+  c.ctx = o->ctx;
+  s->cur = &c;
+  s->lastActiveAt = now_ms();
+  set_state(s, "busy");
+  add_log(s, "in", o->prompt);
+  if (s->convId && o->onInit) o->onInit(o->ctx, s->convId);
+  char *line = tfmt("%s\n", s->ad->encode(o->prompt));
+  HANDLE in;
+  if (s->stdinW && DuplicateHandle(GetCurrentProcess(), s->stdinW, GetCurrentProcess(), &in, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+    DWORD put = 0;
+    rt_yield_begin();
+    WriteFile(in, line, (DWORD)strlen(line), &put, NULL);
+    CloseHandle(in); // a failed write shows up as the process exiting
+    rt_yield_end();
+  }
+  uint64_t deadline = mono_ms() + (uint64_t)(c.timeoutSec * 1000);
+  bool timedOut = false;
+  while (!c.finished) {
+    uint64_t seen = c.sig.gen;
+    if (c.finished) break;
+    uint64_t now = mono_ms();
+    if (!timedOut && now >= deadline) {
+      timedOut = true;
+      session_kill(s, "timeout");
+      continue;
+    }
+    rt_wait(&c.sig, seen, timedOut ? 1000 : (uint32_t)(deadline - now));
+  }
+  r.ok = c.ok;
+  r.kind = c.kind;
+  r.error = tkeep(c.error);
+  r.text = tkeep(c.text);
+  r.convId = tkeep(c.convId);
+  r.durationMs = c.durationMs;
+  free(c.msgId);
+  buf_free(&c.streamed);
+  return r;
+}
+
+// ---- adapter spawn specs (need Session) ----
+
+static bool agy_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err) {
+  if (cfg->agyMcpClient) {
+    *err = tfmt("Gemini 使用 MCP 客户端 %s。请在独立启动的 agy 中处理 QQ 消息。", cfg->agyMcpClient);
+    return false;
+  }
+  char *ws = tkeep(path_join(DATA_DIR, "agy-workspace"));
+  mkdirs(ws);
+  mkdirs(MEDIA_DIR);
+  sp->bin = agy_bin(cfg);
+  sp->cwd = ws;
+  static const char *const fixed[] = {"--input-format", "stream-json", "--output-format", "stream-json", "--dangerously-skip-permissions"};
+  for (size_t i = 0; i < 5; i++) add_arg(sp, fixed[i]);
+  if (s->model && *s->model) add_arg(sp, "--model"), add_arg(sp, s->model);
+  if (s->convId && *s->convId) add_arg(sp, "--conversation"), add_arg(sp, s->convId);
+  add_arg(sp, "--add-dir");
+  add_arg(sp, MEDIA_DIR); // downloaded QQ images and files
+  add_arg(sp, "-p");     // print mode; the messages come on stdin
+  add_arg(sp, "");
+  return true;
+}
+
+static bool claude_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err) {
+  ClaudeModelInfo info;
+  if (!claude_model_info(s->model, &info)) {
+    *err = tfmt("不是 Claude 模型：%s", s->model ? s->model : "null");
+    return false;
+  }
+  char *ws = tkeep(path_join(DATA_DIR, "claude-workspace"));
+  mkdirs(ws);
+  mkdirs(MEDIA_DIR);
+  sp->bin = claude_bin(cfg);
+  sp->cwd = ws;
+  sp->stripQQ = true; // not a nested session, no gateway settings
+  const char *args[] = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                        "--include-partial-messages", // text as it is written, for streaming private replies
+                        "--model", info.apiModel, "--effort", info.effort, s->resume ? "--resume" : "--session-id", s->convId ? s->convId : "",
+                        "--dangerously-skip-permissions",
+                        "--disallowedTools", "mcp__blender__generate_image", // drawing is retired with Gemini
+                        "--add-dir", MEDIA_DIR, "--system-prompt-file", system_prompt_file()};
+  for (size_t i = 0; i < sizeof args / sizeof *args; i++) add_arg(sp, args[i]);
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// manager
+// ---------------------------------------------------------------------------------------------
+
+static const Adapter *adapter_of(const char *backend) {
+  return str_eq(backend, "agy") ? &AGY : str_eq(backend, "claude") ? &CLAUDE : NULL;
+}
+
+static char *key_of(const char *backend, const char *chatKey) { return tfmt("%s|%s", backend, chatKey); }
+
+static Session *live_by_key(const char *key) {
+  for (Session *s = g_live; s; s = s->next)
+    if (str_eq(s->key, key)) return s;
+  return NULL;
+}
+
+static int live_count(void) {
+  int n = 0;
+  for (Session *s = g_live; s; s = s->next)
+    if (!s->stopReason && !str_eq(s->state, "exited")) n++;
+  return n;
+}
+
+// Over the limit: close the idle sessions used longest ago.
+static void make_room(int incoming) {
+  int live = live_count();
+  int toClose = live + incoming - g_maxResident;
+  while (toClose-- > 0) {
+    Session *oldest = NULL;
+    for (Session *s = g_live; s; s = s->next)
+      if (str_eq(s->state, "idle") && !s->stopReason && (!oldest || s->lastActiveAt < oldest->lastActiveAt)) oldest = s;
+    if (!oldest) break;
+    session_close(oldest, "evicted");
+  }
+}
+
+static Session *spawn_session(const Adapter *ad, const char *chatKey, const char *model, const char *convId, bool resume, const Config *cfg, const char *label) {
+  make_room(1);
+  Session *s = xcalloc(1, sizeof *s);
+  char *id = random_hex(4);
+  memcpy(s->id, id, 8);
+  free(id);
+  s->ad = ad;
+  s->key = xstrdup(key_of(ad->name, chatKey));
+  s->chatKey = xstrdup(chatKey);
+  s->label = xstrdup(label ? label : "");
+  s->model = model ? xstrdup(model) : NULL;
+  s->convId = convId && *convId ? xstrdup(convId) : NULL;
+  s->resume = resume;
+  s->state = "new";
+  s->lastActiveAt = now_ms();
+  s->log = jv_arr();
+  s->refs = 1; // the live list
+  rt_signal_init(&s->ioSig);
+  // Appended, so the list keeps start order like the Map in the Node version.
+  Session **tail = &g_live;
+  while (*tail) tail = &(*tail)->next;
+  *tail = s;
+  session_start(s, cfg);
+  emit_change();
+  return s;
+}
+
+// The session for this chat, started (or restarted) to match the model and conversation asked for.
+static Session *ensure(const CliRunOpts *o, const Adapter *ad) {
+  Session *s = live_by_key(key_of(ad->name, o->chatKey));
+  bool convDiffers = o->convId && *o->convId && s && s->convId && !str_eq(s->convId, o->convId);
+  bool mismatch = s && (o->fresh || s->stopReason || str_eq(s->state, "exited") || !str_eq(s->model, o->model) || convDiffers);
+  if (mismatch) {
+    if (!str_eq(s->state, "exited")) {
+      add_log(s, "sys", tfmt("切换到 %s%s，重启进程", o->model ? o->model : "null", o->convId && *o->convId ? tfmt(" / %s", o->convId) : ""));
+      session_kill(s, "replaced");
+    }
+    if (in_list(g_live, s)) {
+      list_remove(&g_live, s);
+      session_unref(s);
+    }
+    s = NULL;
+  }
+  if (!s) {
+    bool resume = o->convId && *o->convId && o->resume;
+    s = spawn_session(ad, o->chatKey, o->model, o->convId, resume, o->cfg ? o->cfg : config_load(), o->label);
+  } else if (o->label && *o->label) {
+    free(s->label);
+    s->label = xstrdup(o->label);
+  }
+  return s;
+}
+
+CliResult cli_run(const CliRunOpts *o) {
+  const Adapter *ad = adapter_of(o->backend);
+  if (!ad) return (CliResult){.kind = "failed", .error = tfmt("没有 %s 的适配器", o->backend)};
+  RtChain *chain = rt_chain_enter(key_of(ad->name, o->chatKey));
+  Session *s = ensure(o, ad);
+  s->refs++;
+  CliResult r = session_run(s, o);
+  session_unref(s);
+  rt_chain_leave(chain);
+  return r;
+}
+
+Jv *cli_warm(const CliRunOpts *o) {
+  const Adapter *ad = adapter_of(o->backend);
+  if (!ad) return NULL;
+  return session_info(ensure(o, ad));
+}
+
+static Session *find(const char *idOrKey) {
+  for (Session *list = g_live; list; list = list->next)
+    if (str_eq(list->id, idOrKey) || str_eq(list->key, idOrKey)) return list;
+  for (Session *list = g_exited; list; list = list->next)
+    if (str_eq(list->id, idOrKey) || str_eq(list->key, idOrKey)) return list;
+  return NULL;
+}
+
+int cli_stop_busy_count(const char *chatKey, const char *backend) {
+  int n = 0;
+  for (Session *s = g_live; s; s = s->next)
+    if (str_eq(s->chatKey, chatKey) && (!backend || str_eq(s->ad->name, backend)) && str_eq(s->state, "busy") && session_kill(s, "user")) n++;
+  return n;
+}
+
+bool cli_busy(const char *chatKey, const char *backend) {
+  for (Session *s = g_live; s; s = s->next)
+    if (str_eq(s->chatKey, chatKey) && (!backend || str_eq(s->ad->name, backend)) && str_eq(s->state, "busy")) return true;
+  return false;
+}
+
+bool cli_stop(const char *idOrKey, const char *reason) {
+  Session *s = find(idOrKey);
+  return s ? session_kill(s, reason ? reason : "user") : false;
+}
+
+// Same model and conversation, fresh process (e.g. after editing the persona or the CLI's own config).
+Jv *cli_restart(const char *idOrKey) {
+  Session *s = find(idOrKey);
+  if (!s) return NULL;
+  if (!str_eq(s->state, "exited")) session_kill(s, "restart");
+  // Transfer the live-list reference to this call, or borrow a reference from history.
+  if (in_list(g_live, s)) list_remove(&g_live, s);
+  else s->refs++;
+  Session *n = spawn_session(s->ad, s->chatKey, s->model, s->convId, s->convId != NULL, config_load(), s->label);
+  session_unref(s);
+  return session_info(n);
+}
+
+Jv *cli_list(void) {
+  Jv *out = jv_arr();
+  for (Session *s = g_live; s; s = s->next) jv_push(out, session_info(s));
+  for (Session *s = g_exited; s; s = s->next) jv_push(out, session_info(s));
+  return out;
+}
+
+Jv *cli_log_of(const char *id) {
+  Session *s = find(id);
+  return s ? jv_clone(s->log) : NULL;
+}
+
+Jv *cli_info(const char *idOrKey) {
+  Session *s = find(idOrKey);
+  return s ? session_info(s) : NULL;
+}
+
+int cli_live_count(void) { return live_count(); }
+
+void cli_stop_all(void) {
+  for (Session *s = g_live; s; s = s->next) session_kill(s, "shutdown");
+}
+
+void cli_set_policy(double idleMinutes, int maxResident) {
+  if (idleMinutes > 0) g_idleMs = (int64_t)(idleMinutes * 60000);
+  if (maxResident > 0) g_maxResident = maxResident;
+}
+
+void cli_get_policy(int64_t *idleMs, int *maxResident) {
+  *idleMs = g_idleMs;
+  *maxResident = g_maxResident;
+}
+
+static void sweep(void *unused) {
+  (void)unused;
+  make_room(0);
+  int64_t now = now_ms();
+  for (Session *s = g_live; s; s = s->next) {
+    if (str_eq(s->state, "idle") && !s->stopReason && now - s->lastActiveAt > g_idleMs) {
+      add_log(s, "sys", tfmt("空闲超过 %d 分钟，关闭", (int)llround(g_idleMs / 60000.0)));
+      session_close(s, "idle");
+    }
+  }
+}
+
+void cli_sweep(void) { sweep(NULL); }
+
+void sessions_init(double idleMinutes, int maxResident) {
+  cli_set_policy(idleMinutes, maxResident);
+  rt_every("cli-sweep", 30000, sweep, NULL);
+}

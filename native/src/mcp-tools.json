@@ -1,0 +1,662 @@
+{
+  "instructions": "QQ bot gateway. The QQ tools (qq_bot_*) send to QQ chats; chat_key is \"c2c:<openid>\" or \"group:<group_openid>\". To answer a QQ chat yourself: qq_claim_chat (or the owner sends \"/model client <your name>\" in QQ), then loop: qq_wait_messages -> answer each message with qq_bot_reply / qq_bot_send_media using its chat_key and msg_id -> qq_wait_messages again. QQ allows only 4 replies per message in private chat and 5 in groups, within 60 minutes, so send one complete answer. Keep replies plain and short (QQ shows little Markdown). Never call anyone 主人. qq_release_chat hands the chat back to the gateway.",
+  "client": [
+    {
+      "name": "qq_wait_messages",
+      "description": "Wait for new QQ messages in the chats this client has taken over (qq_claim_chat), up to timeout_sec. Returns an empty list on timeout: just call it again to keep listening. Each item has chat_key, msg_id, scene, sender, sender_role, text, media (local file paths you can open), quoted, group_context, and history (earlier turns, the first time a chat shows up in this session). Answer each with qq_bot_reply / qq_bot_send_media, passing its chat_key and msg_id. type \"reset\" means the user sent /new: forget what you know about that chat.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timeout_sec": {
+            "type": "number",
+            "description": "How long to wait for the first message, 1-55 seconds (default 30)."
+          },
+          "max": {
+            "type": "number",
+            "description": "At most this many messages per call (default 10)."
+          }
+        }
+      }
+    },
+    {
+      "name": "qq_claim_chat",
+      "description": "Temporarily take over a QQ chat: its messages queue for this client (fetch them with qq_wait_messages) instead of going to the chat's own model. This is a lock that overrides routing without changing the chat's model, which is restored when this client calls qq_release_chat or the owner unlocks it (in QQ with /model default, or in the console). model: the model your platform is using; it is shown as the chat's model while you hold the lock. Without chat_key it lists the recent chats to choose from.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "e.g. \"c2c:<openid>\" or \"group:<group_openid>\" (see qq_bot_list_chats)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Your model name, e.g. \"Gemini 3 Pro\" or \"Cursor Agent\". Optional; the client name is shown when omitted."
+          }
+        }
+      }
+    },
+    {
+      "name": "qq_release_chat",
+      "description": "Lift this client's temporary takeover of a chat, so the chat's own model answers again. model: optionally switch it to another model instead, e.g. \"claude\", \"claude-sonnet low\".",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional model for the chat afterwards; omit to restore the model the chat had before the takeover."
+          }
+        },
+        "required": [
+          "chat_key"
+        ]
+      }
+    },
+    {
+      "name": "qq_client_status",
+      "description": "This client's name, the chats it has taken over, how many messages wait for it, and the other connected clients.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ],
+  "gemini": [
+    {
+      "name": "qq_bot_reply",
+      "description": "Send a reply back to a QQ private chat (c2c:<openid>) or QQ group chat (group:<group_openid>) via Tencent Official QQ Bot OpenAPI v2. Supports native Markdown (msg_type: 2) with automatic plain-text fallback, chunking, msg_seq increment, 60-min passive window guard, and URL sanitization fallback.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "Target chat identifier, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+          },
+          "content": {
+            "type": "string",
+            "description": "Reply content to send back to QQ (plain text or Markdown)."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "Optional incoming QQ msg_id for passive reply (valid 60 min). Defaults to latest non-expired msg_id."
+          },
+          "use_markdown": {
+            "type": "boolean",
+            "description": "Optional override for native QQ Markdown (msg_type: 2). Defaults to auto-detect with automatic plain-text fallback."
+          },
+          "is_wakeup": {
+            "type": "boolean",
+            "description": "Optional C2C wakeup proactive message flag when sending outside the 60-min passive reply window."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional: the model name your platform uses (e.g. \"Gemini 3 Pro\"). Sending from a stdio/inbox client takes the chat over, and this name is then shown as its model."
+          },
+          "buttons": {
+            "type": "array",
+            "description": "Optional command buttons under the message: [{\"label\":\"切到 Sonnet\",\"command\":\"/model claude-sonnet\"}]. Tapping one sends that text as the user (in private chat at once). Labels <= 10 chars, max 15 buttons.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "command"
+              ]
+            }
+          },
+          "at_everyone": {
+            "type": "boolean",
+            "description": "Group only: @全体成员 at the start. The bot must be a group admin, QQ allows it once per group per day, and only when the owner asked."
+          },
+          "private_to_sender": {
+            "type": "boolean",
+            "description": "Group chat only: deliver to the sender of msg_id in their private chat instead of the group (they must be a friend of the bot; uses the same reply count). Use it for content not meant for the whole group."
+          },
+          "reference_id": {
+            "type": "string",
+            "description": "QQ native quote identifier: incoming inbox.msgIdx or outgoing ref_idx, distinct from msg_id."
+          },
+          "keyboard": {
+            "type": "object",
+            "description": "Official QQ keyboard, either id or content.rows[].buttons[]; action.type 0 opens a link, 1 calls back, 2 enters a command. Mutually exclusive with buttons."
+          },
+          "force_verify_image_resource": {
+            "type": "boolean",
+            "description": "Require QQ to transfer Markdown images successfully before sending."
+          },
+          "mention_user": {
+            "type": "string",
+            "description": "Group member_openid to mention in a Markdown reply."
+          },
+          "markdown_template": {
+            "type": "object",
+            "description": "Official template_id or custom_template_id plus optional params. content is a short local history preview when using a template."
+          }
+        },
+        "required": [
+          "chat_key",
+          "content"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_status",
+      "description": "Check the current QQ Official Bot gateway status, configured AppID, whether AppSecret is set, active chats count, and recent error if any.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "qq_bot_list_chats",
+      "description": "List recent QQ chats bridged to Antigravity along with their bound conversation_id and last message metadata.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of chats to return (default 20)."
+          }
+        }
+      }
+    },
+    {
+      "name": "qq_bot_get_message",
+      "description": "Retrieve the exact verbatim text and attachments of an incoming QQ message stored in the local inbox by msg_id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "msg_id": {
+            "type": "string",
+            "description": "The QQ message ID from [QQ_BRIDGE_MESSAGE]."
+          }
+        },
+        "required": [
+          "msg_id"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_reset_session",
+      "description": "Reset the bound Antigravity conversation_id for a QQ chat_key so the next incoming QQ message starts a brand-new conversation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "The QQ chat_key to reset, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+          }
+        },
+        "required": [
+          "chat_key"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_set_model",
+      "description": "Switch the QQ Bot model globally or for a specific chat_key. Available: claude-opus, claude-sonnet, claude-haiku. An optional reasoning tier suffix is supported (e.g. claude-sonnet-low or claude-sonnet-max); the default tier is high. Use default to restore inheritance.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Target model name or alias, e.g. \"claude-sonnet\", \"claude-sonnet-low\", \"claude-opus-max\", \"haiku\", or \"default\" to reset."
+          },
+          "chat_key": {
+            "type": "string",
+            "description": "Optional QQ chat_key (e.g. \"c2c:<openid>\"). Omit to set the global default model for all QQ chats."
+          }
+        },
+        "required": [
+          "model"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_send_media",
+      "description": "Upload and send an image, video, voice or file back to a QQ private chat or group chat via Tencent Official QQ Bot OpenAPI v2 rich media (msg_type: 7). Supports a local file_path (up to 200MB; files over 5MB are uploaded in parts) or a public url. Voice must be silk; other audio is sent as a file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "Target chat identifier, e.g. \"c2c:<openid>\" or \"group:<group_openid>\"."
+          },
+          "file_path": {
+            "type": "string",
+            "description": "Local absolute path to an image/media file (<= 200MB)."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public URL of the media file (used if file_path is omitted)."
+          },
+          "file_type": {
+            "type": "number",
+            "description": "1=image (default), 2=video, 3=voice, 4=file."
+          },
+          "content": {
+            "type": "string",
+            "description": "Optional accompanying caption text."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "Optional incoming QQ msg_id for passive reply."
+          },
+          "private_to_sender": {
+            "type": "boolean",
+            "description": "Group chat only: deliver to the sender of msg_id in their private chat instead of the group (they must be a friend of the bot; uses the same reply count). Use it for content not meant for the whole group."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional: the model name your platform uses. Sending from a stdio/inbox client takes the chat over, and this name is then shown as its model."
+          }
+        },
+        "required": [
+          "chat_key"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_send_card",
+      "description": "Send an image-text card (图文卡片): title, short description, an https link and optional https picture. Good for sharing links, especially in groups where plain URLs are often blocked.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+          },
+          "title": {
+            "type": "string",
+            "description": "1-50 characters."
+          },
+          "description": {
+            "type": "string",
+            "description": "1-200 characters."
+          },
+          "url": {
+            "type": "string",
+            "description": "https link opened on tap."
+          },
+          "pic_url": {
+            "type": "string",
+            "description": "Optional https picture URL."
+          },
+          "private": {
+            "type": "boolean",
+            "description": "Group only: send it to the asker's private chat instead (must be the bot's friend)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional: the model name your platform uses. Sending from a stdio/inbox client takes the chat over, and this name is then shown as its model."
+          }
+        },
+        "required": [
+          "chat_key",
+          "msg_id",
+          "title",
+          "description",
+          "url"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_recall",
+      "description": "Recall (撤回) a message within 2 minutes of sending. Without message_id it recalls your own latest message in this chat. With message_id of someone else's group message it needs the bot to be a group admin. Recalling other people's messages only works when the message came from the owner.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+          },
+          "message_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat_key",
+          "msg_id"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_upload_markdown_image",
+      "description": "Upload a local png/jpg/gif/webp (<=10MB) to QQ's image library and get Markdown like ![alt #600px #400px](qqbot-media://...) to put inside a Markdown reply, so text and pictures appear in one message. Max 100 images per bot, kept 90 days after last use.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "alt": {
+            "type": "string"
+          },
+          "width": {
+            "type": "number",
+            "description": "Optional display width in px."
+          },
+          "height": {
+            "type": "number",
+            "description": "Optional display height in px."
+          }
+        },
+        "required": [
+          "chat_key",
+          "file_path"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_schedule",
+      "description": "Scheduled messages for this chat (reminders, timed pushes), sent even if nobody talks to the bot. action=add with text and at (ISO time with timezone) or in_minutes; action=list; action=cancel with id. Only works when the message came from the owner.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "list",
+              "cancel"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "description": "e.g. 2026-12-01T08:00:00+08:00"
+          },
+          "in_minutes": {
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat_key",
+          "msg_id",
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_user_info",
+      "description": "Look up a QQ user the bot is friends with: nickname, avatar and whether they accept proactive messages. Defaults to the person who sent the current message.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+          },
+          "user_openid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "chat_key",
+          "msg_id"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_group_admin",
+      "description": "Group administration in the current group (most actions need the bot to be a group admin; some are invite-only on QQ's side). Actions: members (cursor), member_info, remove (member_openids, max 20), blacklist, blacklist_add, blacklist_del, mute_status, mute (member_openid, minutes up to 43200), unmute, join_requests, join_approve / join_decline (member_openid, join_request_id, reason, blacklist), join_strategy_list, join_strategy_create, join_strategy_whitelist (strategy_id, qq_numbers, op). Removing, blacklisting and declining are hard to undo: only do them when the owner explicitly asked. Only works when the message came from the owner.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_key": {
+            "type": "string",
+            "description": "Target chat, \"c2c:<openid>\" or \"group:<group_openid>\"."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "The msg_id from [QQ_BRIDGE_MESSAGE] this action belongs to."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "members",
+              "member_info",
+              "remove",
+              "blacklist",
+              "blacklist_add",
+              "blacklist_del",
+              "mute_status",
+              "mute",
+              "unmute",
+              "join_requests",
+              "join_approve",
+              "join_decline",
+              "join_strategy_list",
+              "join_strategy_create",
+              "join_strategy_whitelist"
+            ]
+          },
+          "member_openid": {
+            "type": "string"
+          },
+          "member_openids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minutes": {
+            "type": "number"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "join_request_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "blacklist": {
+            "type": "boolean"
+          },
+          "strategy_id": {
+            "type": "string"
+          },
+          "qq_numbers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "add",
+              "del"
+            ]
+          },
+          "enable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "chat_key",
+          "msg_id",
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_library",
+      "description": "Manage the shared desktop media library. save creates a text, image or video entry. list filters by kind and name query and returns up to 50 items plus next_before. get reads an entry by id, including full text or the local file_path on the gateway. update edits the name or replaces the content in the same kind, keeping the id. delete removes an entry by id. update and delete accept optional if_revision from get (use 0 for older entries without a revision). For save or content replacement, provide exactly one of text, a gateway-local file_path (up to 200 MiB), padded data_base64 (up to 5 MiB), or the original inbox chat_key and msg_id, with attachment_index for media. send delivers an existing item to a QQ chat using id, chat_key and optional msg_id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "save",
+              "list",
+              "get",
+              "update",
+              "delete",
+              "send"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "image",
+              "video",
+              "text"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "data_base64": {
+            "type": "string"
+          },
+          "chat_key": {
+            "type": "string"
+          },
+          "msg_id": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string",
+            "description": "Pass next_before from the previous list response with the same filters."
+          },
+          "query": {
+            "type": "string",
+            "description": "Optional case-insensitive name substring for list."
+          },
+          "if_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional expected revision for update or delete."
+          },
+          "attachment_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "private_to_sender": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "qq_bot_platform",
+      "description": "Owner-only QQ bot, group, menu, panel, strategy and media administration. Provide the originating chat_key and msg_id. id is a resource ID; query and body use official QQ field names.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "event-list",
+              "subscription-status",
+              "user-info",
+              "group-mute-set",
+              "bot-info",
+              "share-link",
+              "group-info",
+              "group-bot-state",
+              "menu-get",
+              "menu-set",
+              "panel-list",
+              "panel-create",
+              "panel-get",
+              "panel-update",
+              "panel-delete",
+              "panel-target",
+              "strategy-list",
+              "strategy-create",
+              "strategy-update",
+              "strategy-delete",
+              "strategy-execute",
+              "strategy-whitelist",
+              "image-list",
+              "image-delete",
+              "gateway-info"
+            ]
+          },
+          "chat_key": {
+            "type": "string"
+          },
+          "msg_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "query": {
+            "type": "object"
+          },
+          "body": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "operation",
+          "chat_key",
+          "msg_id"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,586 @@
+[
+  {
+    "label": "no-token",
+    "r": {
+      "status": 401,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "missing or wrong token"
+      }
+    }
+  },
+  {
+    "label": "wrong-token",
+    "r": {
+      "status": 401,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "missing or wrong token"
+      }
+    }
+  },
+  {
+    "label": "origin",
+    "r": {
+      "status": 403,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "origin not allowed"
+      }
+    }
+  },
+  {
+    "label": "origin-local",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": []
+    }
+  },
+  {
+    "label": "root",
+    "r": {
+      "status": 404,
+      "type": "application/json",
+      "body": {
+        "error": "not found"
+      }
+    }
+  },
+  {
+    "label": "unknown",
+    "r": {
+      "status": 404,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "not found"
+      }
+    }
+  },
+  {
+    "label": "overview",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "version": "v1.8",
+        "gateway": {
+          "state": "online",
+          "botName": "bot",
+          "botId": "b",
+          "connectedAt": "<ISO>",
+          "lastEventAt": null,
+          "lastError": null,
+          "pid": 0,
+          "updatedAt": "<ISO>"
+        },
+        "consoleUptimeSec": 0,
+        "mcpUrl": "http://127.0.0.1:<PORT>/mcp",
+        "clients": [],
+        "settings": {
+          "idleMinutes": 15,
+          "maxResident": 4
+        },
+        "live": 0
+      }
+    }
+  },
+  {
+    "label": "sessions-empty",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": []
+    }
+  },
+  {
+    "label": "chats-empty",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": []
+    }
+  },
+  {
+    "label": "event-kinds",
+    "r": {
+      "first": [
+        "overview",
+        "sessions"
+      ],
+      "all": [
+        "delta",
+        "gwlog",
+        "log",
+        "overview",
+        "sessions"
+      ]
+    }
+  },
+  {
+    "label": "event-logs",
+    "r": [
+      "sys",
+      "in",
+      "sys",
+      "out"
+    ]
+  },
+  {
+    "label": "event-first",
+    "r": [
+      {
+        "event": "overview",
+        "data": {
+          "version": "v1.8",
+          "gateway": {
+            "state": "online",
+            "botName": "bot",
+            "botId": "b",
+            "connectedAt": "<ISO>",
+            "lastEventAt": null,
+            "lastError": null,
+            "pid": 0,
+            "updatedAt": "<ISO>"
+          },
+          "consoleUptimeSec": 0,
+          "mcpUrl": "http://127.0.0.1:<PORT>/mcp",
+          "clients": [],
+          "settings": {
+            "idleMinutes": 15,
+            "maxResident": 4
+          },
+          "live": 0
+        }
+      },
+      {
+        "event": "sessions",
+        "data": []
+      }
+    ]
+  },
+  {
+    "label": "chats",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": [
+        {
+          "chatKey": "c2c:D46A24819925CA0DF842F572358C8120",
+          "label": "私聊 主人大人",
+          "type": "c2c",
+          "model": "gemini-4-hydrogen-high",
+          "modelLabel": "Gemini 4 Hydrogen (High)",
+          "pinned": false,
+          "backend": "agy",
+          "lastPreview": "你好 [表情] 呀",
+          "updatedAt": "<MS>",
+          "session": {
+            "id": "<ID0>",
+            "state": "idle"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "label": "sessions",
+    "r": [
+      {
+        "id": "<ID0>",
+        "key": "agy|c2c:D46A24819925CA0DF842F572358C8120",
+        "backend": "agy",
+        "chatKey": "c2c:D46A24819925CA0DF842F572358C8120",
+        "label": "私聊 主人大人",
+        "model": "gemini-4-hydrogen-high",
+        "convId": "<CONV>",
+        "pid": 0,
+        "state": "idle",
+        "turns": 1,
+        "startedAt": "<MS>",
+        "lastActiveAt": "<MS>",
+        "busySince": null,
+        "busyMsgId": null,
+        "exit": null,
+        "stats": null
+      }
+    ]
+  },
+  {
+    "label": "log",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": [
+        {
+          "ts": "<MS>",
+          "kind": "sys",
+          "text": "启动 agy：<ROOT>\\tests\\fixtures\\fake-agy.mjs --input-format stream-json --output-format stream-json --dangerously-skip-permissions --model gemini-4-hydrogen-high --add-dir <TEMP>\\qqbot-e2e-X\\media -p "
+        },
+        {
+          "ts": "<MS>",
+          "kind": "in",
+          "text": "[QQ_BRIDGE_MESSAGE] chat_key=c2c:D46A24819925CA0DF842F572358C8120 msg_id=k1\n场景: QQ私聊\n发送者: 主人大人\n\n当前消息:\n你好 <faceType=1,faceId=\"14\",ext=\"eyJ0ZXh0Ijoi5b6u56yRIn0=\"> 呀"
+        },
+        {
+          "ts": "<MS>",
+          "kind": "sys",
+          "text": "会话 <CONV>"
+        },
+        {
+          "ts": "<MS>",
+          "kind": "out",
+          "text": "假装的回答：你好 <faceType=1,faceId=\"14\",ext=\"eyJ0ZXh0Ijoi5b6u56yRIn0=\"> 呀"
+        }
+      ]
+    }
+  },
+  {
+    "label": "log-missing",
+    "r": {
+      "status": 404,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "no such session"
+      }
+    }
+  },
+  {
+    "label": "stop-get",
+    "r": {
+      "status": 405,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "POST"
+      }
+    }
+  },
+  {
+    "label": "restart-missing",
+    "r": {
+      "status": 404,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "no such session"
+      }
+    }
+  },
+  {
+    "label": "bad-id",
+    "r": {
+      "status": 404,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "not found"
+      }
+    }
+  },
+  {
+    "label": "model-missing-chat",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": false,
+        "error": "没有这个聊天：c2c:NOBODY"
+      }
+    }
+  },
+  {
+    "label": "model-bad",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "model": "zzz",
+        "modelLabel": "zzz",
+        "backend": "agy"
+      }
+    }
+  },
+  {
+    "label": "model",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "model": "gemini-4-carbon-low",
+        "modelLabel": "Gemini 4 Carbon (Low)",
+        "backend": "agy"
+      }
+    }
+  },
+  {
+    "label": "model-claude",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "model": "claude-code-haiku-high",
+        "modelLabel": "Claude Haiku 5.5 (High) 直连",
+        "backend": "claude"
+      }
+    }
+  },
+  {
+    "label": "warm-claude",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "session": {
+          "id": "<ID0>",
+          "key": "claude|c2c:D46A24819925CA0DF842F572358C8120",
+          "backend": "claude",
+          "chatKey": "c2c:D46A24819925CA0DF842F572358C8120",
+          "label": "私聊 主人大人",
+          "model": "claude-code-haiku-high",
+          "convId": "<UUID>",
+          "pid": 0,
+          "state": "idle",
+          "turns": 0,
+          "startedAt": "<MS>",
+          "lastActiveAt": "<MS>",
+          "busySince": null,
+          "busyMsgId": null,
+          "exit": null
+        }
+      }
+    }
+  },
+  {
+    "label": "model-client",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "model": "client:cursor",
+        "modelLabel": "MCP 客户端 cursor",
+        "backend": "client"
+      }
+    }
+  },
+  {
+    "label": "warm-client",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": false,
+        "error": "这个聊天交给了 MCP 客户端，没有要启动的 CLI。"
+      }
+    }
+  },
+  {
+    "label": "warm-missing",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": false,
+        "error": "没有这个聊天：c2c:NOBODY"
+      }
+    }
+  },
+  {
+    "label": "model-default",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "model": "gemini-4-hydrogen-high",
+        "modelLabel": "Gemini 4 Hydrogen (High)",
+        "backend": "agy"
+      }
+    }
+  },
+  {
+    "label": "settings",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "idleMinutes": 2.5,
+        "maxResident": 32
+      }
+    }
+  },
+  {
+    "label": "settings-empty",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "idleMinutes": 15,
+        "maxResident": 4
+      }
+    }
+  },
+  {
+    "label": "settings-file",
+    "r": {
+      "idleMinutes": 15,
+      "maxResident": 4
+    }
+  },
+  {
+    "label": "bad-json",
+    "r": {
+      "status": 500,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "error": "Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+      }
+    }
+  },
+  {
+    "label": "overview-after",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "version": "v1.8",
+        "gateway": {
+          "state": "online",
+          "botName": "bot",
+          "botId": "b",
+          "connectedAt": "<ISO>",
+          "lastEventAt": "<ISO>",
+          "lastError": null,
+          "pid": 0,
+          "updatedAt": "<ISO>"
+        },
+        "consoleUptimeSec": 0,
+        "mcpUrl": "http://127.0.0.1:<PORT>/mcp",
+        "clients": [],
+        "settings": {
+          "idleMinutes": 15,
+          "maxResident": 4
+        },
+        "live": 2
+      }
+    }
+  },
+  {
+    "label": "stop",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true
+      }
+    }
+  },
+  {
+    "label": "stop-again",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": false
+      }
+    }
+  },
+  {
+    "label": "restart",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ok": true,
+        "session": {
+          "id": "<ID0>",
+          "key": "agy|c2c:D46A24819925CA0DF842F572358C8120",
+          "backend": "agy",
+          "chatKey": "c2c:D46A24819925CA0DF842F572358C8120",
+          "label": "私聊 主人大人",
+          "model": "gemini-4-hydrogen-high",
+          "convId": "<CONV>",
+          "pid": 0,
+          "state": "idle",
+          "turns": 0,
+          "startedAt": "<MS>",
+          "lastActiveAt": "<MS>",
+          "busySince": null,
+          "busyMsgId": null,
+          "exit": null
+        }
+      }
+    }
+  },
+  {
+    "label": "sessions-after",
+    "r": {
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": [
+        {
+          "id": "<ID0>",
+          "key": "claude|c2c:D46A24819925CA0DF842F572358C8120",
+          "backend": "claude",
+          "chatKey": "c2c:D46A24819925CA0DF842F572358C8120",
+          "label": "私聊 主人大人",
+          "model": "claude-code-haiku-high",
+          "convId": "<UUID>",
+          "pid": 0,
+          "state": "idle",
+          "turns": 0,
+          "startedAt": "<MS>",
+          "lastActiveAt": "<MS>",
+          "busySince": null,
+          "busyMsgId": null,
+          "exit": null,
+          "stats": null
+        },
+        {
+          "id": "<ID1>",
+          "key": "agy|c2c:D46A24819925CA0DF842F572358C8120",
+          "backend": "agy",
+          "chatKey": "c2c:D46A24819925CA0DF842F572358C8120",
+          "label": "私聊 主人大人",
+          "model": "gemini-4-hydrogen-high",
+          "convId": "<CONV>",
+          "pid": 0,
+          "state": "idle",
+          "turns": 0,
+          "startedAt": "<MS>",
+          "lastActiveAt": "<MS>",
+          "busySince": null,
+          "busyMsgId": null,
+          "exit": null,
+          "stats": null
+        },
+        {
+          "id": "<ID2>",
+          "key": "agy|c2c:D46A24819925CA0DF842F572358C8120",
+          "backend": "agy",
+          "chatKey": "c2c:D46A24819925CA0DF842F572358C8120",
+          "label": "私聊 主人大人",
+          "model": "gemini-4-hydrogen-high",
+          "convId": "<CONV>",
+          "pid": 0,
+          "state": "exited",
+          "turns": 1,
+          "startedAt": "<MS>",
+          "lastActiveAt": "<MS>",
+          "busySince": null,
+          "busyMsgId": null,
+          "exit": {
+            "code": 1,
+            "at": "<MS>",
+            "reason": "console"
+          },
+          "stats": null
+        }
+      ]
+    }
+  }
+]
