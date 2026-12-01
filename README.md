@@ -2,16 +2,16 @@
 
 面向 Windows 的单文件 QQ 官方机器人桌面网关与 MCP 桥接器（`QQBot.exe`）。
 
-它将 **C 语言网关**、**Win32 系统托盘** 与 **TypeScript / WebView2 桌面控制台** 打包为单个可执行文件，直连腾讯官方 QQ 机器人（OpenAPI v2 + WebSocket / Webhook），按聊天将消息路由到本地常驻 AI CLI 进程（`agy` / `claude`）或任意 MCP 客户端。运行时无需安装 Node.js、无需额外 API Key，默认 WebSocket 模式也不需要公网服务器。
+它将 **C 语言网关**、**Win32 系统托盘** 与 **TypeScript / WebView2 桌面控制台** 打包为单个可执行文件，直连腾讯官方 QQ 机器人（OpenAPI v2 + WebSocket / Webhook），按聊天将消息路由到本地常驻 AI CLI 进程（`agy` / `claude` / `dsh`）或任意 MCP 客户端。运行时无需安装 Node.js（使用 DeepSeek Harness 除外）、无需额外 API Key，默认 WebSocket 模式也不需要公网服务器。
 
 ---
 
 ## 核心特性
 
-- **单文件原生桌面程序**：双击 `QQBot.exe` 即用，内置液态玻璃桌面控制台、系统托盘、实时网关日志、Windows 开机自启，以及基于 GitHub Releases 的自动更新（SHA-256 校验）。
+- **单文件原生桌面程序**：双击 `QQBot.exe` 即用，内置液态玻璃桌面控制台（首次启动引导仅展示一次）、系统托盘、实时网关日志、Windows 开机自启，以及基于 GitHub Releases 的自动更新（SHA-256 校验，伴随进程存活时也可安全两步替换）。
 - **常驻进程复用与自动管理**：每个活跃聊天按模型维护独立的常驻 CLI 进程，避免每条消息冷启动；支持自定义空闲回收时长与最大常驻数，异常退出时自动拉起并续接上下文。
-- **多模型热切换**：在 QQ 内或桌面端随时切换 Gemini / Claude 模型及推理等级，各后端会话、记忆与人设卡彼此独立。
-- **标准 MCP 服务接入**：内置本机 HTTP（`/mcp`）与 `stdio`（`mcp-stdio`）两种 MCP 接口，可供 Claude Code、Cursor、Codex、Antigravity 等客户端调用 QQ 工具，或临时接管指定聊天。
+- **三家族多模型热切换**：在 QQ 内或桌面端随时切换 **Gemini / Claude / DeepSeek** 模型及专属推理挡位（桌面端悬浮模型即可在右侧直接选挡位），各后端会话、记忆与人设卡彼此独立。
+- **标准 MCP 服务接入**：内置本机 HTTP（`/mcp`）与 `stdio`（`mcp-stdio`）两种 MCP 接口，可供 Claude Code、Cursor、Codex、Antigravity 等客户端调用 QQ 工具或临时接管指定聊天；DeepSeek 原生后端启动会话时自动挂载网关 HTTP MCP。
 - **完整适配 QQ 官方能力**：支持私聊/群聊、真实昵称与群身份、@ 提及、引用消息、卡片/合并转发解析、语音转文字、200 MB 分片大文件、私聊流式输出、指令按钮、菜单与指令面板、定时提醒、撤回与群管理。
 - **回复额度与可靠性保障**：自动跟踪每条消息的被动回复次数（私聊 4 次 / 群聊 5 次，60 分钟内），额度耗尽时自动降级为主动消息，仍无法送达时存入本地发件箱并在下次对话自动补发。
 - **会话归档与共享媒体库**：当前会话与历史归档持久化到 `context.sqlite3`，支持独立窗口查阅；文本/图片/视频媒体库在桌面端、CLI 与 MCP Agent 之间共享。
@@ -27,9 +27,10 @@
    ▼
 QQBot.exe（C 网关 + WebView2 桌面宿主）
    │  根据当前聊天模型路由
-   ├─ Gemini 系列  ──► 常驻 agy CLI 进程
-   ├─ Claude 系列  ──► 常驻 claude CLI 进程
-   └─ client:<名称> ──► 本地 MCP 队列（客户端通过 qq_wait_messages / qq_bot_reply 交互）
+   ├─ Gemini 系列    ──► 常驻 agy CLI 进程
+   ├─ Claude 系列    ──► 常驻 claude CLI 进程
+   ├─ DeepSeek 系列  ──► 常驻 dsh ACP 进程（自动挂载网关 HTTP MCP）
+   └─ client:<名称>  ──► 本地 MCP 队列（客户端通过 qq_wait_messages / qq_bot_reply 交互）
    │
    ├─ 本机管理接口  http://127.0.0.1:18790/api/
    └─ 本机 MCP 服务 http://127.0.0.1:18790/mcp
@@ -47,6 +48,7 @@ QQBot.exe（C 网关 + WebView2 桌面宿主）
 - **AI 后端（按需准备）**：
   - 使用 Gemini 模型：本机安装并登录 `agy` CLI。
   - 使用 Claude 模型：本机安装并登录 Claude Code（`claude` CLI）。
+  - 使用 DeepSeek 模型：本机安装并登录 DeepSeek Harness（`npm install -g @deepseek-ai/dsh`，支持 DeepSeek 账号或 API Key）。
   - 或不安装上述 CLI，直接通过 MCP 接入任意支持的客户端。
 
 ### 三步启动
@@ -68,11 +70,11 @@ QQBot.exe（C 网关 + WebView2 桌面宿主）
 | 页面 | 快捷键 | 功能说明 |
 |---|---|---|
 | **常驻进程** | `Ctrl+1` | 查看各 CLI 进程状态、PID、内存占用、子进程与实时输出流；支持单会话重启/停止，双击可打开消息上下文窗口。 |
-| **聊天** | `Ctrl+2` | 查看所有私聊与群聊记录，切换单聊模型与推理等级、提前预热 CLI、打开会话上下文与历史归档。 |
+| **聊天** | `Ctrl+2` | 查看所有私聊与群聊记录，点开模型列表悬浮即可在右侧选择专属推理挡位，支持提前预热 CLI、打开会话上下文与历史归档。 |
 | **MCP 客户端** | `Ctrl+3` | 查看在线 MCP 客户端及排队消息数，一键复制 MCP 地址与访问 Token。 |
-| **设置** | `Ctrl+4` | 管理 QQ 接入凭证与导入导出、常驻进程空闲回收/数量上限、外观主题、Windows 开机自启与软件更新。 |
+| **设置** | `Ctrl+4` | 管理 QQ 接入凭证与导入导出、常驻进程空闲回收/数量上限、外观主题（可重看开场引导）、Windows 开机自启与软件更新。 |
 | **媒体库** | `Ctrl+5` | 管理文本、图片、视频素材（支持预览、搜索、编辑、删除），与 CLI 和 MCP Agent 共用 `data\library`。 |
-| **人设卡** | `Ctrl+6` | 分别为不同后端维护和切换人设提示词卡片。 |
+| **人设卡** | `Ctrl+6` | 分别为 Claude / Gemini / DeepSeek / 第三方客户端维护和切换人设提示词卡片。 |
 | **帮助与接入指南** | `F1` | 查看内置快速上手与排错说明。 |
 
 ---
@@ -81,7 +83,7 @@ QQBot.exe（C 网关 + WebView2 桌面宿主）
 
 ### 支持的模型与推理等级
 
-桌面「聊天」页、QQ 指令 `/model` 以及 MCP 工具共用以下预设（默认推理等级为 `high`）：
+桌面「聊天」页、QQ 指令 `/model` 以及 MCP 工具共用以下预设（QQ `/model` 不写等级默认 `high`；桌面模型列表悬浮展开右侧推理挡位时，Gemini / Claude 默认选 `中`，DeepSeek 默认选 `高`）：
 
 | 模型 | 切换指令 | 支持的推理等级 |
 |---|---|---|
@@ -91,8 +93,10 @@ QQBot.exe（C 网关 + WebView2 桌面宿主）
 | Claude 5.5 Opus | `/model claude-opus`（别名 `claude` / `opus`） | `low` / `medium` / `high` / `xhigh` / `max` |
 | Claude 5.5 Sonnet | `/model claude-sonnet`（别名 `sonnet`） | `low` / `medium` / `high` / `xhigh` / `max` |
 | Claude 5.5 Haiku | `/model claude-haiku`（别名 `haiku`） | `low` / `medium` / `high` / `xhigh` / `max` |
+| DeepSeek V4.1 Flash | `/model deepseek-flash`（别名 `deepseek` / `ds` / `dsh` / `flash`） | `off` / `low` / `high` / `max` |
+| DeepSeek V4 Pro | `/model deepseek-pro`（别名 `ds-pro` / `dsh-pro` / `pro`） | `off` / `low` / `high` / `max` |
 
-- **指定等级**：支持 `/model neon xhigh`、`/model claude-sonnet-low` 等写法，也可只调整当前模型等级：`/effort low`（支持中文 `/推理 低|中|高|超高|最高`）。
+- **指定等级**：支持 `/model neon xhigh`、`/model claude-sonnet-low`、`/model deepseek off` 等写法，也可只调整当前模型等级：`/effort low`（支持中文 `/推理 关|低|中|高|超高|最高`）。
 - **切模型并提问**：`/model neon 帮我总结一下这段内容`。
 - **全局与恢复**：`/model global <模型>` 修改全局默认，`/model default` 恢复当前聊天跟随默认。
 
@@ -128,8 +132,8 @@ QQBot.exe（C 网关 + WebView2 桌面宿主）
 .\QQBot.exe mcp
 ```
 
-- **HTTP 端点**：`http://127.0.0.1:18790/mcp?client=<客户端名称>`（仅限本机访问，需携带 `Authorization: Bearer <token>`，Token 位于 `data\mcp-token.txt` 或通过 `QQ_MCP_TOKEN` 指定）。
-- **Stdio 模式**：支持以 `QQBot.exe mcp-stdio` 作为本地 stdio MCP 服务注册（适用于 Antigravity 插件等本地客户端）。
+- **HTTP 端点（推荐）**：`http://127.0.0.1:18790/mcp?client=<客户端名称>`（仅限本机访问，需携带 `Authorization: Bearer <token>`，Token 位于 `data\mcp-token.txt` 或通过 `QQ_MCP_TOKEN` 指定）。Claude Code、Antigravity（`agy`）、Cursor、Codex 等均推荐直连 HTTP，不会额外拉起常驻子进程；DeepSeek 原生后端在创建会话时也会自动挂载该端点。
+- **Stdio 模式（可选）**：支持以 `QQBot.exe mcp-stdio` 作为本地 stdio MCP 服务注册，适用于不支持 Streamable HTTP 的客户端。
 
 ### 两种使用模式
 
@@ -172,11 +176,12 @@ QQBot.exe（C 网关 + WebView2 桌面宿主）
 | `ALLOWED_USERS` / `ALLOWED_GROUPS` | 留空 | 额外放行的私聊访客 / 群 OpenID（逗号分隔） |
 | `AGY_MODEL` | `claude-sonnet-high` | 全局默认模型 |
 | `CLI_IDLE_MINUTES` / `CLI_MAX_RESIDENT` | `15` / `4` | 常驻 CLI 空闲回收分钟数与最大并发常驻数 |
-| `AGY_TIMEOUT_SEC` / `CLAUDE_TIMEOUT_SEC` | `900` | 单轮回答超时时间（秒） |
-| `AGY_BIN` / `CLAUDE_BIN` | 自动探测 | 自定义 `agy.exe` / `claude.exe` 路径 |
+| `AGY_TIMEOUT_SEC` / `CLAUDE_TIMEOUT_SEC` / `DSH_TIMEOUT_SEC` | `900` | 单轮回答超时时间（秒） |
+| `AGY_BIN` / `CLAUDE_BIN` / `DSH_BIN` | 自动探测 | 自定义 `agy` / `claude` / `dsh` 可执行文件或入口脚本路径 |
+| `DSH_PROVIDER` | 自动探测 | 指定 DeepSeek Harness 提供方（默认优先 `deepseek-account`，其次 `deepseek-official`） |
 | `QQ_MCP_PORT` / `QQ_MCP_TOKEN` | `18790` / 自动生成 | 本机管理与 MCP 端口（设为 `0` 关闭）及鉴权 Token |
 | `QQ_GROUP_REPLY_LIMIT` | `5` | 群聊单条消息被动回复上限（管理员所在群可设为 `50`） |
-| `QQ_STREAM_C2C` | `true` | 是否开启 Claude 私聊流式输出 |
+| `QQ_STREAM_C2C` | `true` | 是否开启 Claude / DeepSeek 私聊流式输出 |
 | `QQ_GROUP_CONTEXT` | `true` | 群聊是否收集未 `@机器人` 的近期聊天作为上下文背景 |
 | `QQ_EVENT_TRANSPORT` | `websocket` | 事件接入方式：`websocket` 或 `webhook` |
 | `QQ_WS_SHARDS` | `1` | WebSocket 分片数（`1`、`auto` 或具体数字） |
@@ -242,7 +247,7 @@ npm run test:desktop          # WebView2 桌面端自动化测试（需先停止
 
 ### 发布新版本
 
-更新 [`native/src/version.h`](native/src/version.h) 中的 `QQBOT_RELEASE_VERSION`，提交并推送匹配的 `vX.Y.Z` Git Tag，GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）会自动构建、运行测试并发布 Windows x64 版 `QQBot.exe`。
+更新 [`native/src/version.h`](native/src/version.h) 中的 `QQBOT_RELEASE_VERSION` 与 [`native/app.rc`](native/app.rc) 中的版本字段，提交并推送匹配的 `vX.Y.Z` Git Tag，GitHub Actions（[`.github/workflows/release.yml`](.github/workflows/release.yml)）会自动构建、运行测试并发布 Windows x64 版 `QQBot.exe`。
 
 ---
 
