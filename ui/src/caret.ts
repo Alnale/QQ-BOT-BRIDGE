@@ -10,6 +10,11 @@ const COPY = [
   'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'fontFamily', 'fontSize', 'fontWeight',
   'fontStyle', 'fontStretch', 'letterSpacing', 'lineHeight', 'textTransform', 'textIndent', 'tabSize',
 ] as const;
+// what decides where lines break and how wide the glyphs are, beyond the box and font above
+const WRAP = [
+  'wordBreak', 'lineBreak', 'wordSpacing', 'fontKerning', 'fontVariant', 'fontFeatureSettings',
+  'fontVariationSettings', 'textRendering', 'direction',
+] as const;
 
 let field: HTMLInputElement | HTMLTextAreaElement | null = null;
 let caret: HTMLDivElement;
@@ -21,22 +26,30 @@ function measure(el: HTMLInputElement | HTMLTextAreaElement, pos: number): { x: 
   const cs = getComputedStyle(el);
   const s = mirror.style;
   for (const k of COPY) s[k] = cs[k];
+  for (const k of WRAP) s[k] = cs[k];
   const area = el instanceof HTMLTextAreaElement;
   s.whiteSpace = area ? 'pre-wrap' : 'pre';
   s.overflowWrap = area ? 'break-word' : 'normal';
   s.height = 'auto';
-  if (!area) s.width = 'auto';
+  if (area) {
+    // Wrap where the field really wraps: its content box, which narrows when its scrollbar shows.
+    s.boxSizing = 'content-box';
+    s.width = `${Math.max(0, el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight))}px`;
+  } else s.width = 'auto';
   mirror.textContent = el.value.slice(0, pos);
   const mark = document.createElement('span');
   mark.textContent = el.value.slice(pos) || '.';
   mirror.append(mark);
   const fontSize = parseFloat(cs.fontSize);
   const lh = cs.lineHeight === 'normal' ? fontSize * 1.35 : parseFloat(cs.lineHeight);
-  const h = Math.round(Math.min(lh, fontSize * 1.45));
-  // offsetLeft/Top count from the mirror's padding edge; the field's own border sits outside that.
-  const x = mark.offsetLeft + el.clientLeft - el.scrollLeft;
+  // The first box of the rest of the text is the glyph box the caret stands in: the native caret is
+  // as tall as that box and the line's leading splits evenly above and below it.
+  const box = mark.getClientRects()[0] ?? mark.getBoundingClientRect();
+  const origin = mirror.getBoundingClientRect();
+  const h = Math.round(Math.min(lh, box.height || fontSize * 1.3));
+  const x = box.left - origin.left - mirror.clientLeft + el.clientLeft - el.scrollLeft;
   let y: number;
-  if (area) y = mark.offsetTop + el.clientTop - el.scrollTop + (lh - h) / 2;
+  if (area) y = box.top - origin.top - mirror.clientTop + box.height / 2 - h / 2 + el.clientTop - el.scrollTop;
   else y = (el.offsetHeight - h) / 2; // single line fields centre their text
   return { x, y, h };
 }
@@ -53,21 +66,36 @@ function place(): void {
     last = { x: NaN, y: NaN };
   }
   const { x, y, h } = measure(el, start);
-  const rect = el.getBoundingClientRect();
   // Outside the visible part of a scrolled field: no caret rather than one floating over the border.
   const clipped = x < 0 || x > el.clientWidth + 2 || y < -2 || y + h > el.offsetHeight + 2;
-  let left = rect.left + x;
-  let top = rect.top + y;
-  if (host !== document.body) {
-    const hr = host.getBoundingClientRect();
-    left += host.scrollLeft - hr.left - host.clientLeft;
-    top += host.scrollTop - hr.top - host.clientTop;
+  let left: number;
+  let top: number;
+  // In a dialog the caret lives inside it, so it is placed in the dialog's own layout: that stays
+  // right while the dialog is still tilting and scaling in, and the caret rides along with it.
+  const at = host === document.body ? null : within(el, host);
+  if (at) {
+    left = at.x + x;
+    top = at.y + y;
+  } else {
+    const rect = el.getBoundingClientRect();
+    left = rect.left + x;
+    top = rect.top + y;
+    if (host !== document.body) {
+      const hr = host.getBoundingClientRect();
+      left += host.scrollLeft - hr.left - host.clientLeft;
+      top += host.scrollTop - hr.top - host.clientTop;
+    }
   }
   caret.style.position = host === document.body ? 'fixed' : 'absolute';
   caret.style.height = `${h}px`;
   caret.classList.toggle('hidden', clipped);
+  // Something around the field is still moving (a dialog opening, a page arriving): follow it every
+  // frame, without the glide, until it settles.
+  const settling = animating(el);
+  if (settling) frame = requestAnimationFrame(place);
   const jump = Math.hypot(left - last.x, top - last.y);
-  const snap = Number.isNaN(jump) || jump > 240 || reduced.matches;
+  const snap = Number.isNaN(jump) || jump > 240 || reduced.matches || settling || following;
+  following = settling;
   caret.classList.toggle('snap', snap);
   caret.style.transform = `translate3d(${left}px, ${top}px, 0)`;
   if (!snap && jump > 0.5) {
@@ -87,6 +115,42 @@ function place(): void {
   last = { x: left, y: top };
 }
 let idleTimer = 0;
+let following = false;
+
+// The field's place in the host's own (untransformed) layout, or null when the host is not one of
+// its offset parents.
+function within(el: HTMLElement, host: HTMLElement): { x: number; y: number } | null {
+  let x = 0;
+  let y = 0;
+  let n: HTMLElement = el;
+  while (n !== host) {
+    x += n.offsetLeft;
+    y += n.offsetTop;
+    const parent = n.offsetParent as HTMLElement | null;
+    if (!parent) return null;
+    if (parent !== host) {
+      x += parent.clientLeft;
+      y += parent.clientTop;
+    }
+    n = parent;
+  }
+  for (let a = el.parentElement; a && a !== host; a = a.parentElement) {
+    x -= a.scrollLeft;
+    y -= a.scrollTop;
+  }
+  return { x, y };
+}
+
+// Whether a finite animation is running on the field or anything holding it.
+function animating(el: Element): boolean {
+  for (const a of document.getAnimations()) {
+    if (a.playState !== 'running' || !(a.effect instanceof KeyframeEffect)) continue;
+    const target = a.effect.target;
+    if (!target || !target.contains(el)) continue;
+    if (Number.isFinite(Number(a.effect.getComputedTiming().endTime))) return true;
+  }
+  return false;
+}
 
 function hide(): void {
   caret.classList.add('hidden');

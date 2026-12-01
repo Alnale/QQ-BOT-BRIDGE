@@ -171,20 +171,36 @@ body {
   outline-offset: 2px;
 }
 
+/* scrollbars: a slim capsule floating off the edge; the track stops short of both ends, so the thumb
+   never runs into the rounded corners of the sheet it scrolls (--scroll-inset, set per container) */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
 }
 ::-webkit-scrollbar-thumb {
-  border: 3px solid transparent;
-  border-radius: 10px;
+  min-height: 36px;
+  min-width: 36px;
+  border: 4px solid transparent;
+  border-radius: 999px;
   background: var(--ink-4) padding-box;
+  transition: background-color 0.2s;
 }
 ::-webkit-scrollbar-thumb:hover {
+  border-width: 3px;
   background-color: var(--ink-3);
 }
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
+::-webkit-scrollbar-thumb:active {
+  border-width: 3px;
+  background-color: var(--accent);
+}
+::-webkit-scrollbar-track {
+  margin: var(--scroll-inset, 8px);
+  background: transparent;
+}
+::-webkit-scrollbar-corner,
+::-webkit-scrollbar-button {
+  width: 0;
+  height: 0;
   background: transparent;
 }
 
@@ -1635,10 +1651,30 @@ tr.row:focus-visible {
 
 .settings {
   display: grid;
-  /* two sheets side by side whenever both fit, one above the other otherwise */
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(500px, calc(50% - 8px))), 1fr));
-  align-items: start;
+  /* a fixed mosaic: the sheets beside each other share their row's height, so no sheet
+     leaves a hole under it, and 数据 runs the full width underneath as a strip */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    "cred   resident"
+    "launch update"
+    "data   data";
+  align-items: stretch;
   gap: var(--gap);
+}
+.settings > section:nth-child(1) {
+  grid-area: cred;
+}
+.settings > section:nth-child(2) {
+  grid-area: resident;
+}
+.settings > section:nth-child(3) {
+  grid-area: launch;
+}
+.settings > section:nth-child(4) {
+  grid-area: update;
+}
+.settings > section:nth-child(5) {
+  grid-area: data;
 }
 .settings > section {
   display: flex;
@@ -1647,9 +1683,22 @@ tr.row:focus-visible {
   gap: 14px;
   padding: 22px 24px 24px;
 }
-.settings > section > h2 {
+/* a sheet stretched to its neighbour's height keeps its controls on top and its fine print at the bottom */
+.settings .foot {
+  margin-top: auto;
+}
+.settings section h2 {
   font: 700 17px/1.4 var(--sans);
   letter-spacing: 0.02em;
+}
+/* a heading with a small fact beside it, kept on one line */
+.sheet-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.sheet-head .note {
+  margin-left: auto;
 }
 .field {
   display: flex;
@@ -1695,8 +1744,14 @@ tr.row:focus-visible {
   color: var(--ink-3);
   font-size: 12px;
 }
+/* switches sit in the same filled rows as the fields: the words on the left, the switch on the right */
 .settings .check {
-  padding: 8px 0;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 6px 8px 6px 16px;
+  border-radius: var(--r-row);
+  background: var(--fill);
 }
 
 /* ---- 媒体库 / 人设卡 ---- */
@@ -2252,6 +2307,16 @@ dialog[data-closing]::backdrop {
     min-height: var(--bar-h);
   }
 }
+/* too narrow for two sheets side by side: one column, in reading order */
+@media (max-width: 1080px) {
+  .settings {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: none;
+  }
+  .settings > section:nth-child(n) {
+    grid-area: auto;
+  }
+}
 @media (max-height: 780px) {
   .page {
     padding-top: calc(var(--head) + 12px);
@@ -2302,4 +2367,19 @@ dialog[data-closing]::backdrop {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
+}
+
+/* how far each scroller's track stays from its ends: clear of the corner it runs into */
+.library-detail,
+.output,
+.page-body > .table-wrap,
+#page-clients .table-wrap {
+  --scroll-inset: 18px;
+}
+.list-pane .table-wrap,
+.library-rows {
+  --scroll-inset: 14px;
+}
+.gwlog-body {
+  --scroll-inset: 4px;
 }

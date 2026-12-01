@@ -310,7 +310,7 @@ export function moveLens(nav: HTMLElement, target: HTMLElement, instant = false)
     decode(to, 420, 290);
   }
 
-  if (!auroraKick(d)) surgeCss(d);
+  if (!auroraKick(d, target.getBoundingClientRect())) surgeCss(d);
 }
 
 // ---- the bot's name ----

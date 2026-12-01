@@ -316,3 +316,9 @@ body {
   color: var(--ink-3);
   font-size: 12px;
 }
+
+/* the scrollbars stop short of the rounded corners */
+#transcript,
+.context-sidebar {
+  --scroll-inset: 18px;
+}

@@ -1,31 +1,26 @@
-// The field of light behind the glass, drawn live: a small WebGL canvas (a quarter of the window's
-// resolution, smoothed up by the browser) renders domain-warped noise in the theme's aurora colours,
-// with thin bright ribbons running along its contours, slowly flowing all the time.
+// The gas behind the glass, drawn live: a small WebGL canvas (a quarter of the window's resolution,
+// smoothed up by the browser) renders two layers of self-warped noise in the theme's aurora colours:
+// far banks that drift slowly and near plumes lit from one side, so the folds have shadowed and
+// sunlit faces like smoke. The 媒体库 page's look is the reference: big soft plumes, deep folds, no
+// fine lines; every page stays within it.
 //
 // It answers the window:
-//   - each page has its own place in the field and its own tint; changing page glides there;
-//   - a page change "kicks" it: the flow speeds up, the field is pushed the way the pages travel and
-//     brightens, then settles.
+//   - the pages sit side by side in the gas, in tab order, and the near layer moves twice as far as
+//     the far one, so changing page travels through it with depth. Position, tint, the angle of the
+//     light and how much gas there is all ride on springs, so a change never steps, not even when the
+//     page changes again mid-way;
+//   - a page change speeds the flow and stirs a vortex under the new tab;
+//   - the pointer drags the gas behind it. Both go into a small wake field (a displacement map that
+//     carries itself along, spreads and fades) when the GPU can render half floats; otherwise the
+//     vortex is drawn directly and the pointer is ignored.
 // It runs at 30 fps while calm and 60 while moving, stops while the window is hidden, and draws one
 // still frame under prefers-reduced-motion. Without WebGL the CSS lights (.aurora i) stay instead.
 
+type GL = WebGLRenderingContext | WebGL2RenderingContext;
+
 const VERT = `attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
 
-const FRAG = `
-precision highp float;
-uniform vec2 uRes;
-uniform float uTime;
-uniform float uKick;
-uniform float uDir;
-uniform vec2 uScene;
-uniform float uHue;
-uniform vec3 uBase;
-uniform vec4 uC1;
-uniform vec4 uC2;
-uniform vec4 uC3;
-uniform vec4 uC4;
-uniform float uDark;
-
+const NOISE = `
 float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float noise(vec2 p){
   vec2 i = floor(p), f = fract(p);
@@ -37,71 +32,164 @@ float fbm(vec2 p){
   mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
   for (int i = 0; i < 4; i++){ v += a * noise(p); p = m * p; a *= .45; }
   return v;
-}
+}`;
+
+const FRAG = `
+precision highp float;
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uKick;
+uniform vec2 uScene;
+uniform float uHue;
+uniform float uLight;
+uniform float uCover;
+uniform vec3 uSwirl;
+uniform sampler2D uWake;
+uniform float uWakeOn;
+uniform vec3 uBase;
+uniform vec4 uC1;
+uniform vec4 uC2;
+uniform vec4 uC3;
+uniform vec4 uC4;
+uniform float uDark;
+${NOISE}
 vec3 hue(vec3 c, float a){
   const vec3 k = vec3(.57735);
   float ca = cos(a);
   return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1. - ca);
 }
+// the gas: a density warped twice by itself, so it rolls and folds like smoke
+float gas(vec2 p, float t, out vec2 q, out vec2 r){
+  q = vec2(fbm(p + vec2(0., t * .42)), fbm(p + vec2(5.2, 1.3) - vec2(t * .33, 0.)));
+  r = vec2(fbm(p + 3.1 * q + vec2(1.7, 9.2) + t * .26), fbm(p + 3.1 * q + vec2(8.3, 2.8) - t * .21));
+  return fbm(p + 2.5 * r);
+}
+vec2 twirl(vec2 p, vec2 c, float a){
+  vec2 d = p - c;
+  float k = a * exp(-dot(d, d) * 3.);
+  float s = sin(k), co = cos(k);
+  return c + vec2(co * d.x - s * d.y, s * d.x + co * d.y);
+}
 
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes;
   float aspect = uRes.x / uRes.y;
-  vec2 p = (uv - .5) * vec2(aspect, 1.);
-
-  p.x -= uDir * uKick * .35;
-  p += uScene;
-  // broad features, stretched sideways like curtains of light
-  p *= vec2(.5, .72);
+  vec2 s = (uv - .5) * vec2(aspect, 1.);
+  vec2 wake = texture2D(uWake, uv).xy * uWakeOn;
+  s = twirl(s - wake, uSwirl.xy, uSwirl.z);
   float t = uTime;
+  vec2 L = vec2(cos(uLight), sin(uLight));
 
-  vec2 q = vec2(fbm(p * 1.25 + vec2(0., t * .55)), fbm(p * 1.25 + vec2(5.2, -t * .7)));
-  vec2 r = vec2(fbm(p * 1.05 + 3.2 * q + vec2(1.7, 9.2) + t * .6), fbm(p * 1.05 + 3.2 * q + vec2(8.3, 2.8) - t * .5));
-  float f = fbm(p * 1.15 + 2.6 * r);
+  // far banks: broad and slow, and they move half as far as the near gas, which gives the depth
+  vec2 qb, rb;
+  float db = gas(s * vec2(.34, .5) + uScene * .5 + vec2(11.3, 4.1), t * .55, qb, rb);
+  // near plumes; a second look toward the light says which faces it sees
+  vec2 pf = s * vec2(.5, .72) + uScene;
+  vec2 q, r, ql, rl;
+  float f = gas(pf, t, q, r);
+  float fl = gas(pf + L * .16, t, ql, rl);
+  float lit = smoothstep(-.12, .12, f - fl);
 
   vec3 col = uBase;
-  col = mix(col, uC1.rgb, smoothstep(.28, .82, f) * uC1.a);
-  col = mix(col, uC2.rgb, smoothstep(.32, .88, q.x) * uC2.a);
-  col = mix(col, uC3.rgb, smoothstep(.42, .92, r.y) * uC3.a);
-  col = mix(col, uC4.rgb, smoothstep(.5, .95, q.y * r.x * 1.7) * uC4.a);
+  vec3 farC = mix(uC1.rgb, uC3.rgb, smoothstep(.3, .8, qb.y));
+  col = mix(col, mix(uBase, farC, .55), smoothstep(.35, .85, db) * .5 * uCover);
+  col = mix(col, uC1.rgb, smoothstep(.28, .82, f) * uC1.a * uCover);
+  col = mix(col, uC2.rgb, smoothstep(.32, .88, q.x) * uC2.a * uCover);
+  col = mix(col, uC3.rgb, smoothstep(.42, .92, r.y) * uC3.a * uCover);
+  col = mix(col, uC4.rgb, smoothstep(.5, .95, q.y * r.x * 1.7) * uC4.a * uCover);
+  // light and shadow on the gas: the folds turned from the light sink, the faces toward it lift
+  col = uBase + (col - uBase) * (uDark > .5 ? mix(.45, 1.34, lit) : mix(.84, 1.08, lit));
 
-  // ribbons of brighter light along the contours, drifting through the field
-  float lines = f * 3. + t * .45;
-  float rib = pow(1. - abs(fract(lines) - .5) * 2., 9.) * smoothstep(.4, .75, f);
-  vec3 glow = mix(vec3(1.), uC2.rgb, .35);
-  col += glow * rib * (uDark > .5 ? .16 : .12);
+  // the sunlit rims, and a little glow where the gas has been stirred
+  float rim = smoothstep(.45, .62, f) * (1. - smoothstep(.62, .85, f)) * lit;
+  vec3 glow = mix(vec3(1.), uC2.rgb, .45);
+  col += glow * rim * (uDark > .5 ? .09 : .04);
+  col += glow * min(length(wake) * 1.5, .3) * smoothstep(.3, .8, f) * (uDark > .5 ? .4 : .18);
 
   col = hue(col - uBase, uHue) + uBase;
-  col *= 1. + uKick * (uDark > .5 ? .35 : .12);
+  col *= 1. + uKick * (uDark > .5 ? .22 : .07);
 
-  // keep the edges from going flat or blown
+  // keep the edges from going flat or blown, and dither so the smooth gradients do not band
   float vig = smoothstep(1.25, .2, length((uv - .5) * vec2(aspect * .8, 1.)));
   col = mix(uBase, col, .78 + .22 * vig);
+  col += (hash(gl_FragCoord.xy + fract(t * 7.)) - .5) / 170.;
   gl_FragColor = vec4(col, 1.);
 }`;
 
+// The wake: rg is how far the gas at each point has been pushed (in the same units as the field).
+const WAKE = `
+precision highp float;
+uniform sampler2D uPrev;
+uniform vec2 uRes;
+uniform float uDt;
+uniform vec4 uPtr;
+uniform vec4 uBurst;
+void main(){
+  vec2 uv = gl_FragCoord.xy / uRes;
+  vec2 px = 1. / uRes;
+  float aspect = uRes.x / uRes.y;
+  vec2 s = (uv - .5) * vec2(aspect, 1.);
+  // carried along by itself, spread to the neighbours, fading
+  vec2 d0 = texture2D(uPrev, uv).xy;
+  vec2 d = texture2D(uPrev, uv - d0 * vec2(1. / aspect, 1.) * uDt * 2.5).xy;
+  vec2 n = texture2D(uPrev, uv + vec2(px.x, 0.)).xy + texture2D(uPrev, uv - vec2(px.x, 0.)).xy
+         + texture2D(uPrev, uv + vec2(0., px.y)).xy + texture2D(uPrev, uv - vec2(0., px.y)).xy;
+  d = mix(d, n * .25, .2) * exp(-uDt * .85);
+  // the pointer drags the gas along
+  vec2 pd = s - uPtr.xy;
+  d += uPtr.zw * uDt * exp(-dot(pd, pd) / .02) * 1.3;
+  // a page change turns a vortex under the tab
+  vec2 bd = s - uBurst.xy;
+  d += vec2(-bd.y, bd.x) * uBurst.z * exp(-dot(bd, bd) / uBurst.w);
+  gl_FragColor = vec4(clamp(d, -.6, .6), 0., 1.);
+}`;
+
 type Vec4 = [number, number, number, number];
+// where each page sits in the gas: x, y, hue turn, angle the light comes from, how much gas
+type Scene = [number, number, number, number, number];
 
-const SCENES: Record<string, [number, number, number]> = {
-  sessions: [0, 0, 0],
-  chats: [0.7, 0.25, 0.32],
-  clients: [1.45, -0.35, -0.38],
-  settings: [-0.8, 0.65, 0.5],
-  library: [2.1, 0.9, -0.55],
-  personas: [-1.5, -0.85, 0.7],
+const SCENES: Record<string, Scene> = {
+  sessions: [0, 0, 0, 1.25, 0.95],
+  chats: [0.95, 0.3, 0.32, 1.85, 0.92],
+  clients: [1.9, -0.25, -0.38, 0.95, 0.97],
+  settings: [2.85, 0.45, 0.5, 2.25, 0.9],
+  library: [3.8, 0.15, -0.55, 1.55, 1],
+  personas: [4.75, -0.35, 0.7, 0.75, 0.95],
 };
+const SPRING = 2.3; // rad/s; critically damped, so every change glides in and settles without overshoot
 
-let gl: WebGLRenderingContext | null = null;
+let gl: GL | null = null;
 let canvas: HTMLCanvasElement | null = null;
+let fieldProg: WebGLProgram | null = null;
+let wakeProg: WebGLProgram | null = null;
 let loc: Record<string, WebGLUniformLocation | null> = {};
+let wloc: Record<string, WebGLUniformLocation | null> = {};
 let running = false;
 let last = 0;
 let time = Math.random() * 40;
 let kick = 0;
-let dir = 1;
-let scene: [number, number, number] = [...SCENES.sessions];
-let target: [number, number, number] = [...SCENES.sessions];
 let frame = 0;
+let target: Scene = [...SCENES.sessions];
+const pos: Scene = [...SCENES.sessions];
+const vel: Scene = [0, 0, 0, 0, 0];
+
+// the wake field, ping-ponged between two half-float targets
+let wake: { tex: WebGLTexture; fb: WebGLFramebuffer }[] = [];
+let wakeSize: [number, number] = [0, 0];
+let wakeRead = 0;
+let wakeEnergy = 0;
+let blank: WebGLTexture | null = null;
+
+// the pointer, in field units, and how fast it is moving
+let ptr: [number, number] = [0, 0];
+let ptrVel: [number, number] = [0, 0];
+let ptrAt = 0;
+
+// the vortex of the last page change
+let burstAt = -1;
+let burstDir = 1;
+let burstCentre: [number, number] = [0, 0.3];
+const BURST_T = 0.24; // seconds to the strongest turn
 
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
@@ -116,11 +204,17 @@ function color(name: string): Vec4 {
   return [(m[0] ?? 0) / 255, (m[1] ?? 0) / 255, (m[2] ?? 0) / 255, m[3] ?? 1];
 }
 
+// window pixels to field units: the height of the window is 1, the centre is 0, y points up
+function toField(x: number, y: number): [number, number] {
+  return [(x / innerWidth - 0.5) * (innerWidth / innerHeight), 0.5 - y / innerHeight];
+}
+
 function palette(): void {
   if (!gl) return;
+  gl.useProgram(fieldProg);
   const base = color('--bg');
   gl.uniform3f(loc.uBase, base[0], base[1], base[2]);
-  // the CSS alphas were tuned for soft blobs; the shader's fields overlap less, so lift them
+  // the CSS alphas were tuned for soft blobs; the gas overlaps less, so lift them
   const lift = dark() ? 1.2 : 1.0;
   for (const [u, v] of [
     ['uC1', '--aurora-1'],
@@ -134,6 +228,57 @@ function palette(): void {
   gl.uniform1f(loc.uDark, dark() ? 1 : 0);
 }
 
+function halfFloatTarget(w: number, h: number): { tex: WebGLTexture; fb: WebGLFramebuffer } | null {
+  if (!gl) return null;
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  if ('RGBA16F' in gl) {
+    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  } else {
+    const half = gl.getExtension('OES_texture_half_float');
+    if (!half || !gl.getExtension('OES_texture_half_float_linear')) return null;
+    gl.getExtension('EXT_color_buffer_half_float');
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, half.HALF_FLOAT_OES, null);
+  }
+  const fb = gl.createFramebuffer()!;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  if (ok) {
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (!ok) {
+    gl.deleteFramebuffer(fb);
+    gl.deleteTexture(tex);
+    return null;
+  }
+  return { tex, fb };
+}
+
+function sizeWake(w: number, h: number): void {
+  if (!gl || !wakeProg) return;
+  const ww = Math.max(16, Math.ceil(w / 3));
+  const wh = Math.max(16, Math.ceil(h / 3));
+  if (wakeSize[0] === ww && wakeSize[1] === wh) return;
+  for (const t of wake) {
+    gl.deleteFramebuffer(t.fb);
+    gl.deleteTexture(t.tex);
+  }
+  const a = halfFloatTarget(ww, wh);
+  const b = a && halfFloatTarget(ww, wh);
+  wake = a && b ? [a, b] : [];
+  wakeSize = wake.length ? [ww, wh] : [0, 0];
+  wakeRead = 0;
+  wakeEnergy = 0;
+}
+
 function size(): void {
   if (!canvas || !gl) return;
   const w = Math.max(64, Math.ceil(innerWidth / 4));
@@ -141,18 +286,60 @@ function size(): void {
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
-    gl.viewport(0, 0, w, h);
   }
+  sizeWake(w, h);
+  gl.useProgram(fieldProg);
   gl.uniform2f(loc.uRes, w, h);
 }
 
-function draw(): void {
-  if (!gl) return;
+// how strongly the vortex of the last page change is turning now (0 → 1 at BURST_T → 0)
+function burstNow(): number {
+  if (burstAt < 0) return 0;
+  const x = (performance.now() - burstAt) / 1000 / BURST_T;
+  if (x > 8) {
+    burstAt = -1;
+    return 0;
+  }
+  return x * Math.exp(1 - x);
+}
+
+function draw(dt = 0): void {
+  if (!gl || !canvas) return;
+  const burst = burstNow();
+  const live = wake.length === 2;
+  if (live && dt > 0) {
+    // advance the wake one step
+    const write = 1 - wakeRead;
+    gl.useProgram(wakeProg);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, wake[write].fb);
+    gl.viewport(0, 0, wakeSize[0], wakeSize[1]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, wake[wakeRead].tex);
+    gl.uniform1i(wloc.uPrev, 0);
+    gl.uniform2f(wloc.uRes, wakeSize[0], wakeSize[1]);
+    gl.uniform1f(wloc.uDt, dt);
+    gl.uniform4f(wloc.uPtr, ptr[0], ptr[1], ptrVel[0], ptrVel[1]);
+    // the turn is spread over the frames, so the vortex winds up smoothly: about 0.9 rad in all
+    const turn = burstDir * burst * (0.9 / (BURST_T * Math.E)) * dt;
+    gl.uniform4f(wloc.uBurst, burstCentre[0], burstCentre[1], turn, 0.09);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    wakeRead = write;
+  }
+  gl.useProgram(fieldProg);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, live ? wake[wakeRead].tex : blank);
+  gl.uniform1i(loc.uWake, 0);
+  gl.uniform1f(loc.uWakeOn, live ? 1 : 0);
+  // without a wake the vortex is drawn directly: it winds up and lets go
+  gl.uniform3f(loc.uSwirl, burstCentre[0], burstCentre[1], live ? 0 : burstDir * burst * 0.7);
   gl.uniform1f(loc.uTime, time);
   gl.uniform1f(loc.uKick, kick);
-  gl.uniform1f(loc.uDir, dir);
-  gl.uniform2f(loc.uScene, scene[0], scene[1]);
-  gl.uniform1f(loc.uHue, scene[2]);
+  gl.uniform2f(loc.uScene, pos[0], pos[1]);
+  gl.uniform1f(loc.uHue, pos[2]);
+  gl.uniform1f(loc.uLight, pos[3]);
+  gl.uniform1f(loc.uCover, pos[4]);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
@@ -161,15 +348,30 @@ function tick(now: number): void {
   requestAnimationFrame(tick);
   const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016);
   last = now;
-  const moving = kick > 0.01 || Math.abs(scene[0] - target[0]) + Math.abs(scene[1] - target[1]) > 0.002;
+  // the pointer stops dragging soon after it stops moving
+  const since = (now - ptrAt) / 1000;
+  if (since > 0.05) {
+    const f = Math.exp(-dt * 10);
+    ptrVel = [ptrVel[0] * f, ptrVel[1] * f];
+  }
+  const ptrSpeed = Math.hypot(ptrVel[0], ptrVel[1]);
+  let travel = 0;
+  for (let i = 0; i < 5; i++) travel += Math.abs(target[i] - pos[i]) + Math.abs(vel[i]) * 0.2;
+  const moving = kick > 0.01 || travel > 0.002 || burstAt >= 0 || ptrSpeed > 0.02 || wakeEnergy > 0.003;
   // calm: every other frame is enough for a slow flow
   if (!moving && ++frame % 2) return;
   const step = moving ? dt : dt * 2;
-  time += step * (0.1 + kick * 0.55);
+  // critically damped springs: velocity carries over when the target changes mid-way
+  for (let i = 0; i < 5; i++) {
+    vel[i] += (SPRING * SPRING * (target[i] - pos[i]) - 2 * SPRING * vel[i]) * step;
+    pos[i] += vel[i] * step;
+  }
+  // the flow quickens while the page changes and while the gas travels
+  const rush = Math.min(1.2, Math.hypot(vel[0], vel[1]) * 0.6);
+  time += step * (0.1 + kick * 0.5 + rush * 0.35);
   kick *= Math.exp(-step * 2.1);
-  const ease = 1 - Math.exp(-step * 2.6);
-  for (let i = 0; i < 3; i++) scene[i] += (target[i] - scene[i]) * ease;
-  draw();
+  wakeEnergy = Math.max(wakeEnergy * Math.exp(-step * 0.85), ptrSpeed * 0.05, burstAt >= 0 ? 0.1 : 0);
+  draw(step);
 }
 
 function start(): void {
@@ -187,33 +389,71 @@ function stop(): void {
   running = false;
 }
 
+function onPointer(e: PointerEvent): void {
+  if (!running) return;
+  const p = toField(e.clientX, e.clientY);
+  const now = performance.now();
+  const dt = (now - ptrAt) / 1000;
+  if (ptrAt && dt > 0.002 && dt < 0.2) {
+    let vx = (p[0] - ptr[0]) / dt;
+    let vy = (p[1] - ptr[1]) / dt;
+    const v = Math.hypot(vx, vy);
+    if (v > 3) {
+      vx *= 3 / v;
+      vy *= 3 / v;
+    }
+    ptrVel = [ptrVel[0] * 0.6 + vx * 0.4, ptrVel[1] * 0.6 + vy * 0.4];
+  }
+  ptr = p;
+  ptrAt = now;
+}
+
+function program(gl: GL, vert: WebGLShader, src: string): WebGLProgram {
+  const s = gl.createShader(gl.FRAGMENT_SHADER)!;
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'shader');
+  const prog = gl.createProgram()!;
+  gl.attachShader(prog, vert);
+  gl.attachShader(prog, s);
+  gl.bindAttribLocation(prog, 0, 'p');
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link');
+  return prog;
+}
+
 export function initAurora(host: HTMLElement): boolean {
   canvas = document.createElement('canvas');
   canvas.setAttribute('aria-hidden', 'true');
-  gl = canvas.getContext('webgl', { antialias: false, depth: false, stencil: false, alpha: false, preserveDrawingBuffer: false, powerPreference: 'low-power' });
+  const options = { antialias: false, depth: false, stencil: false, alpha: false, preserveDrawingBuffer: false, powerPreference: 'low-power' } as const;
+  gl = (canvas.getContext('webgl2', options) ?? canvas.getContext('webgl', options)) as GL | null;
   if (!gl) return false;
-  const compile = (type: number, src: string) => {
-    const s = gl!.createShader(type)!;
-    gl!.shaderSource(s, src);
-    gl!.compileShader(s);
-    if (!gl!.getShaderParameter(s, gl!.COMPILE_STATUS)) throw new Error(gl!.getShaderInfoLog(s) ?? 'shader');
-    return s;
-  };
   try {
-    const prog = gl.createProgram()!;
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('link');
-    gl.useProgram(prog);
+    const vert = gl.createShader(gl.VERTEX_SHADER)!;
+    gl.shaderSource(vert, VERT);
+    gl.compileShader(vert);
+    if (!gl.getShaderParameter(vert, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(vert) ?? 'vertex');
+    fieldProg = program(gl, vert, FRAG);
+    try {
+      wakeProg = program(gl, vert, `${WAKE}`);
+    } catch (e) {
+      console.warn('aurora: no wake', e);
+      wakeProg = null;
+    }
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    const a = gl.getAttribLocation(prog, 'p');
-    gl.enableVertexAttribArray(a);
-    gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     loc = {};
-    for (const u of ['uRes', 'uTime', 'uKick', 'uDir', 'uScene', 'uHue', 'uBase', 'uC1', 'uC2', 'uC3', 'uC4', 'uDark']) loc[u] = gl.getUniformLocation(prog, u);
+    for (const u of ['uRes', 'uTime', 'uKick', 'uScene', 'uHue', 'uLight', 'uCover', 'uSwirl', 'uWake', 'uWakeOn', 'uBase', 'uC1', 'uC2', 'uC3', 'uC4', 'uDark'])
+      loc[u] = gl.getUniformLocation(fieldProg, u);
+    wloc = {};
+    if (wakeProg) for (const u of ['uPrev', 'uRes', 'uDt', 'uPtr', 'uBurst']) wloc[u] = gl.getUniformLocation(wakeProg, u);
+    // what the field samples when there is no wake: one still texel
+    blank = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, blank);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
   } catch (e) {
     console.warn('aurora: WebGL unavailable', e);
     gl = null;
@@ -228,6 +468,8 @@ export function initAurora(host: HTMLElement): boolean {
     size();
     if (!running) draw();
   });
+  addEventListener('pointermove', onPointer, { passive: true });
+  document.documentElement.addEventListener('pointerleave', () => (ptrVel = [0, 0]));
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     palette();
     if (!running) draw();
@@ -243,22 +485,29 @@ export function initAurora(host: HTMLElement): boolean {
   return true;
 }
 
-// The page the field should settle on.
+// The page the gas should settle on.
 export function auroraPage(page: string): void {
   target = [...(SCENES[page] ?? SCENES.sessions)];
   if (still() && gl) {
-    scene = [...target];
+    for (let i = 0; i < 5; i++) {
+      pos[i] = target[i];
+      vel[i] = 0;
+    }
     draw();
   }
 }
 
-// A page change: push the field the way the pages travel (d = +1 right, -1 left), speed its flow
-// up and brighten it. Returns false when there is no live field.
-export function auroraKick(d: number): boolean {
+// A page change: quicken the flow, brighten a little and stir a vortex under the new tab (d = +1 when
+// the pages travel right, -1 left; it sets which way the vortex turns). Returns false when there is
+// no live field.
+export function auroraKick(d: number, from?: DOMRect): boolean {
   if (!gl) return false;
   if (still()) return true;
-  dir = d;
   kick = 1;
+  burstDir = -d;
+  const at = from ? toField(from.left + from.width / 2, from.bottom) : ([0, 0.3] as [number, number]);
+  burstCentre = [at[0], at[1] - 0.08];
+  burstAt = performance.now();
   start();
   return true;
 }

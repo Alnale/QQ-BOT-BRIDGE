@@ -13,7 +13,7 @@ let edited = false; // the fields hold what someone typed and has not saved yet
 
 type UpdateState = { version: string; state: string; automatic: boolean; pendingVersion?: string; error?: string };
 const updateText = h('span', { class: 'msg', role: 'status' });
-const updateVersion = h('p', { class: 'note' });
+const updateVersion = h('span', { class: 'note' });
 const updateCheck = h('button', { disabled: true, onclick: () => updateAction({ action: 'check' }) }, '检查并下载更新');
 const updateAutomatic = h('input', { type: 'checkbox', disabled: true, onchange: () => updateAction({ action: 'settings', automatic: updateAutomatic.checked }) });
 let updatePoll = 0;
@@ -51,7 +51,7 @@ export function initSettings(root: HTMLElement): void {
           h('div', { class: 'field' }, h('label', null, 'AppID'), credAppId, h('button', { onclick: () => copyAppId() }, '复制')),
           h('div', { class: 'field' }, h('label', null, 'AppSecret'), credSecret, btnReveal),
           h('div', { class: 'row-buttons' }, btnVerify, credMsg),
-          h('p', { class: 'note' }, '用于服务接入鉴权，请妥善保管。验证会用 AppID 与 AppSecret 向 QQ 换一次 access_token，不修改任何配置。'),
+          h('p', { class: 'note foot' }, '用于服务接入鉴权，请妥善保管。验证会用 AppID 与 AppSecret 向 QQ 换一次 access_token，不修改任何配置。'),
           credNote,
         ),
         h(
@@ -63,7 +63,7 @@ export function initSettings(root: HTMLElement): void {
           h('div', { class: 'row-buttons' }, btnSave, saveMsg),
           h(
             'p',
-            { class: 'note' },
+            { class: 'note foot' },
             '常驻进程不调用模型就不消耗额度，占用的是本机内存：一个 Claude 进程连同它自己的 MCP 服务大约 300–400 MB。超过上限时，先关闭最久没用的空闲进程。',
           ),
         ),
@@ -72,16 +72,15 @@ export function initSettings(root: HTMLElement): void {
           null,
           h('h2', null, '启动'),
           h('label', { class: 'check' }, autostart, '登录 Windows 时自动启动 QQ Bot（托盘运行，并启动机器人）'),
-          h('p', { class: 'note' }, '关闭窗口时 QQ Bot 留在托盘里继续运行。退出程序时机器人也会停止。'),
+          h('p', { class: 'note foot' }, '关闭窗口时 QQ Bot 留在托盘里继续运行。退出程序时机器人也会停止。'),
         ),
         h(
           'section',
           null,
-          h('h2', null, '软件更新'),
-          updateVersion,
+          h('div', { class: 'sheet-head' }, h('h2', null, '软件更新'), updateVersion),
           h('label', { class: 'check' }, updateAutomatic, '自动检查并下载 GitHub 正式版'),
           h('div', { class: 'row-buttons' }, updateCheck, updateText),
-          h('p', { class: 'note' }, '下载完成后，会在正常退出 QQ Bot 时安装。下次打开即使用新版本。'),
+          h('p', { class: 'note foot' }, '下载完成后，会在正常退出 QQ Bot 时安装。下次打开即使用新版本。'),
         ),
         h(
           'section',
