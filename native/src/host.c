@@ -4,7 +4,7 @@
 //   - The window is a WebView2 showing the TypeScript UI (ui\src, bundled into out\ui.html and
 //     embedded here). The page talks to the management API in-process: window.chrome.webview
 //     messages in, PostWebMessageAsJson out. No HTTP and no token on that path.
-//   - Tray icon whose dot shows the QQ connection; one instance per user; optional start at login.
+//   - Tray icon whose dot shows the QQ connection; one instance per data folder; optional start at login.
 //
 // Threads: this file's window procedure and WebView2 callbacks run on the UI thread, which never takes
 // the GIL. Everything that touches the bot runs as a task (rt_spawn) and sends its answer back with
@@ -16,6 +16,7 @@
 #include "base.h"
 #include "console.h"
 #include "core.h"
+#include "credentials_backup.h"
 #include "fsx.h"
 #include "history.h"
 #include "jv.h"
@@ -50,7 +51,8 @@ static const char HISTORY_HTML[] = {
 #define RUN_VALUE L"QQ Bot"
 #define IDI_APP 1
 
-enum { WM_TRAY = WM_APP + 1, WM_SHOW_MAIN, WM_HOST_POST, WM_HOST_STATE, WM_HOST_NOTIFY, WM_HOST_COPY, WM_HOST_QUIT, WM_HOST_PICK, WM_CONTEXT_POST };
+enum { WM_TRAY = WM_APP + 1, WM_SHOW_MAIN, WM_HOST_POST, WM_HOST_STATE, WM_HOST_NOTIFY, WM_HOST_COPY, WM_HOST_QUIT, WM_HOST_PICK, WM_CONTEXT_POST,
+       WM_HOST_RELOAD };
 enum { ID_SHOW = 100, ID_START, ID_RESTART, ID_STOP, ID_AUTOSTART, ID_DATA, ID_LOGFILE, ID_EXIT, ID_STATUSLINE };
 enum { TIMER_QUIT = 1 };
 
@@ -121,6 +123,11 @@ static void notify_ui(const char *title, const char *text) {
 
 // ---------- the bot's state, for the tray and the page header ----------
 
+static bool needs_credentials(void) {
+  const Config *cfg = config_load();
+  return !*cfg->appId || !*cfg->appSecret;
+}
+
 static char *host_state_json(void) {
   Jv *st = state_read(), *gw = jv_get(st, "gateway"), *o = jv_obj();
   const char *s = jv_gets(gw, "state", ""), *state;
@@ -139,6 +146,7 @@ static char *host_state_json(void) {
   jv_sets(o, "startError", g_startError ? g_startError : "");
   jv_sets(o, "version", GATEWAY_VERSION);
   jv_sets(o, "dataDir", DATA_DIR);
+  jv_setb(o, "needsCredentials", needs_credentials());
   char *out = jv_stringify(o, 0);
   jv_free(o);
   jv_free(st);
@@ -182,7 +190,7 @@ static void boot_task(void *unused) {
   (void)unused;
   console_init();
   char *why = NULL;
-  if (!gateway_bot_start(&why)) {
+  if (!needs_credentials() && !gateway_bot_start(&why)) {
     g_startError = xstrdup(why);
     notify_ui("机器人没有启动", why);
   }
@@ -199,14 +207,93 @@ typedef struct {
   Jv *msg;
 } PageReq;
 
+typedef struct {
+  PageReq page;
+  char *path;
+  bool exporting;
+} CredentialTransfer;
+
+static int save_credentials(const Jv *body, Jv **out) {
+  if (g_busy || g_exiting) {
+    *out = jv_obj();
+    jv_sets(*out, "error", "机器人正在执行其他操作，请稍后再保存。");
+    return 409;
+  }
+  bool running = gateway_bot_running();
+  g_busy = running ? "restart" : "start";
+  int status = console_save_credentials(body, out);
+  if (status == 200 && !g_exiting) {
+    char *why = NULL;
+    bool started = running || gateway_bot_start(&why);
+    free(g_startError);
+    g_startError = started ? NULL : xstrdup(why);
+    if (!started) jv_sets(*out, "connectError", why);
+    if (running) gateway_credentials_changed();
+  }
+  g_busy = NULL;
+  rt_signal(&g_hostSig);
+  return status;
+}
+
+static void wipe_string(Jv *obj, const char *key) {
+  Jv *v = jv_get(obj, key);
+  if (jv_is(v, JV_STR)) SecureZeroMemory(v->s, strlen(v->s));
+}
+
+static void credential_transfer_task(void *arg) {
+  static bool active;
+  CredentialTransfer *transfer = arg;
+  Jv *msg = transfer->page.msg, *out = NULL;
+  int status = 200;
+  const char *error = NULL;
+  wait_booted();
+  if (active || g_exiting) {
+    status = 409;
+    error = "请等待当前操作完成。";
+  } else {
+    active = true;
+    const char *password = jv_gets(msg, "password", NULL);
+    if (transfer->exporting) {
+      error = credentials_backup_export(transfer->path, password);
+    } else {
+      Jv *draft;
+      error = credentials_backup_import(transfer->path, password, &draft);
+      if (!error) status = save_credentials(draft, &out);
+      wipe_string(draft, "appSecret");
+      jv_free(draft);
+    }
+    active = false;
+  }
+  wipe_string(msg, "password");
+  if (!out) {
+    out = jv_obj();
+    jv_setb(out, "ok", !error);
+    if (error) jv_sets(out, "error", error);
+  }
+  reply(transfer->page.gen, jv_take(msg, "id"), error && status == 200 ? 400 : status, out);
+  jv_free(msg);
+  free(transfer->path);
+  free(transfer);
+}
+
 static void api_task(void *p) {
   PageReq *r = p;
   wait_booted();
   Jv *out;
   const char *path = jv_gets(r->msg, "path", "");
   const Jv *body = jv_get(r->msg, "body");
-  int status = str_eq(path, "/api/update") ? update_request(body, &out)
-                                           : console_call(jv_gets(r->msg, "method", "GET"), path, body, &out);
+  const char *method = jv_gets(r->msg, "method", "GET");
+  int status;
+  if (str_eq(path, "/api/update")) {
+    status = update_request(body, &out);
+  } else if (str_eq(method, "POST") && str_eq(path, "/api/credentials/save")) {
+    status = save_credentials(body, &out);
+  } else if (str_eq(method, "POST") && str_eq(path, "/api/credentials/verify")) {
+    status = 200;
+    out = console_verify_credentials(body);
+  } else {
+    status = console_call(method, path, body, &out);
+  }
   reply(r->gen, jv_take(r->msg, "id"), status, out);
   jv_free(r->msg);
   free(r);
@@ -259,7 +346,12 @@ static void bot_task(void *p) {
     rt_signal(&g_hostSig);
     if (!str_eq(action, "start")) gateway_bot_stop();
     if (!str_eq(action, "stop")) {
-      ok = gateway_bot_start(&why);
+      if (needs_credentials()) {
+        ok = false;
+        why = "请在设置中填写 AppID 和 AppSecret。";
+      } else {
+        ok = gateway_bot_start(&why);
+      }
       free(g_startError);
       g_startError = ok ? NULL : xstrdup(why);
       if (!ok) notify_ui(str_eq(action, "start") ? "启动没有成功" : "重启没有成功", why);
@@ -471,36 +563,70 @@ static void open_log_file(void) {
   free(path);
 }
 
-static void pick_library_file(int gen, Jv *msg) {
-  const char *kind = jv_gets(msg, "mediaKind", "");
-  bool video = str_eq(kind, "video");
-  COMDLG_FILTERSPEC types[] = {
-    {L"图片", L"*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.avif"},
-    {L"视频", L"*.mp4;*.m4v;*.mov;*.avi;*.mkv;*.webm"},
-  };
-  IFileOpenDialog *picker = NULL;
-  HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&picker);
-  Jv *out = jv_obj();
+static HRESULT pick_file(const COMDLG_FILTERSPEC *type, const wchar_t *title, bool save, char **file) {
+  IFileDialog *picker = NULL;
+  HRESULT hr = CoCreateInstance(save ? &CLSID_FileSaveDialog : &CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IFileDialog, (void **)&picker);
   if (SUCCEEDED(hr)) {
-    IFileOpenDialog_SetOptions(picker, FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
-    IFileOpenDialog_SetFileTypes(picker, 1, &types[video ? 1 : 0]);
-    hr = IFileOpenDialog_Show(picker, g_main);
+    IFileDialog_SetOptions(picker, FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
+                                   (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST));
+    IFileDialog_SetFileTypes(picker, 1, type);
+    if (title) {
+      IFileDialog_SetTitle(picker, title);
+      IFileDialog_SetDefaultExtension(picker, CREDENTIALS_BACKUP_EXT);
+    }
+    if (save) IFileDialog_SetFileName(picker, L"QQBot");
+    hr = IFileDialog_Show(picker, g_main);
     if (SUCCEEDED(hr)) {
       IShellItem *selected = NULL;
-      hr = IFileOpenDialog_GetResult(picker, &selected);
+      hr = IFileDialog_GetResult(picker, &selected);
       if (SUCCEEDED(hr)) {
         LPWSTR path = NULL;
         hr = IShellItem_GetDisplayName(selected, SIGDN_FILESYSPATH, &path);
-        if (SUCCEEDED(hr)) jv_set(out, "file_path", jv_str_own(w_to_u8(path)));
+        if (SUCCEEDED(hr)) *file = w_to_u8(path);
         CoTaskMemFree(path);
         IShellItem_Release(selected);
       }
     }
-    IFileOpenDialog_Release(picker);
+    IFileDialog_Release(picker);
   }
-  bool ok = SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
-  if (!ok) jv_sets(out, "error", "无法打开文件选择窗口");
+  return hr;
+}
+
+static void pick_page_file(int gen, Jv *msg) {
+  static bool pickerOpen;
+  bool credentials = str_eq(jv_gets(msg, "kind", ""), "credentials-transfer");
+  bool exporting = credentials && str_eq(jv_gets(msg, "action", ""), "export");
+  bool video = str_eq(jv_gets(msg, "mediaKind", ""), "video");
+  const COMDLG_FILTERSPEC types[] = {
+    {L"图片", L"*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.avif"},
+    {L"视频", L"*.mp4;*.m4v;*.mov;*.avi;*.mkv;*.webm"},
+    {L"QQ Bot 凭证备份", L"*." CREDENTIALS_BACKUP_EXT},
+  };
+  char *file = NULL;
+  HRESULT hr = E_FAIL;
+  if (!pickerOpen) {
+    pickerOpen = true;
+    const wchar_t *title = credentials ? (exporting ? L"导出 QQ Bot 凭证" : L"导入 QQ Bot 凭证") : NULL;
+    hr = pick_file(&types[credentials ? 2 : video ? 1 : 0], title, exporting, &file);
+    pickerOpen = false;
+  }
+  if (credentials && file && gen == g_pageGen && !g_quitting) {
+    CredentialTransfer *transfer = xmalloc(sizeof *transfer);
+    *transfer = (CredentialTransfer){{gen, msg}, file, exporting};
+    rt_spawn("credentials-transfer", credential_transfer_task, transfer);
+    return;
+  }
+  Jv *out = jv_obj();
+  bool cancelled = hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
+  bool ok = SUCCEEDED(hr) || cancelled;
+  if (file && !credentials) jv_set(out, "file_path", jv_str_own(file));
+  else free(file);
+  if (cancelled && credentials) jv_setb(out, "cancelled", true);
+  if (!ok) jv_sets(out, "error", "无法打开文件选择窗口。");
+  wipe_string(msg, "password");
   reply(gen, jv_take(msg, "id"), ok ? 200 : 500, out);
+  jv_free(msg);
 }
 
 // ---------- tray ----------
@@ -679,6 +805,73 @@ static void tray_menu(int x, int y) {
   static Iface##Vtbl Iface##_vtbl = {Iface##_qi, Iface##_ref, Iface##_ref, invoke};                             \
   static Iface Iface##_obj = {&Iface##_vtbl};
 
+// Keep the transition image in memory and reply only to the page that requested it.
+typedef struct {
+  ICoreWebView2CapturePreviewCompletedHandler handler;
+  ULONG refs;
+  IStream *stream;
+  int gen;
+  Jv *id;
+} HelpCapture;
+
+static ULONG STDMETHODCALLTYPE help_capture_addref(ICoreWebView2CapturePreviewCompletedHandler *handler) {
+  return ++((HelpCapture *)handler)->refs;
+}
+
+static ULONG STDMETHODCALLTYPE help_capture_release(ICoreWebView2CapturePreviewCompletedHandler *handler) {
+  HelpCapture *capture = (HelpCapture *)handler;
+  ULONG refs = --capture->refs;
+  if (!refs) {
+    if (capture->stream) IStream_Release(capture->stream);
+    jv_free(capture->id);
+    free(capture);
+  }
+  return refs;
+}
+
+static HRESULT STDMETHODCALLTYPE help_capture_query(ICoreWebView2CapturePreviewCompletedHandler *handler, REFIID iid, void **out) {
+  *out = NULL;
+  if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_ICoreWebView2CapturePreviewCompletedHandler)) return E_NOINTERFACE;
+  help_capture_addref(handler);
+  *out = handler;
+  return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE help_capture_done(ICoreWebView2CapturePreviewCompletedHandler *handler, HRESULT result) {
+  HelpCapture *capture = (HelpCapture *)handler;
+  if (capture->gen != g_pageGen || g_quitting) return S_OK;
+  Jv *image = NULL;
+  STATSTG stat;
+  HGLOBAL memory;
+  if (SUCCEEDED(result) && SUCCEEDED(IStream_Stat(capture->stream, &stat, STATFLAG_NONAME)) && stat.cbSize.QuadPart > 0 &&
+      stat.cbSize.QuadPart <= 8 * 1024 * 1024 && SUCCEEDED(GetHGlobalFromStream(capture->stream, &memory))) {
+    const void *data = GlobalLock(memory);
+    if (data) {
+      image = jv_str_own(base64_encode(data, (size_t)stat.cbSize.QuadPart, false));
+      GlobalUnlock(memory);
+    }
+  }
+  reply(capture->gen, capture->id, image ? 200 : 503, image);
+  capture->id = NULL;
+  return S_OK;
+}
+
+static ICoreWebView2CapturePreviewCompletedHandlerVtbl helpCaptureVtbl = {
+    help_capture_query, help_capture_addref, help_capture_release, help_capture_done};
+
+static void capture_help_frame(Jv *id) {
+  HelpCapture *capture = xcalloc(1, sizeof *capture);
+  capture->handler.lpVtbl = &helpCaptureVtbl;
+  capture->refs = 1;
+  capture->gen = g_pageGen;
+  capture->id = id;
+  HRESULT hr = g_webview && !g_quitting ? CreateStreamOnHGlobal(NULL, TRUE, &capture->stream) : E_FAIL;
+  if (SUCCEEDED(hr))
+    hr = ICoreWebView2_CapturePreview(g_webview, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, capture->stream, &capture->handler);
+  if (FAILED(hr)) help_capture_done(&capture->handler, hr);
+  help_capture_release(&capture->handler);
+}
+
 static void on_page_message(const char *json) {
   Jv *msg = jv_parse(json);
   if (!msg) return;
@@ -687,9 +880,17 @@ static void on_page_message(const char *json) {
     int gen = ++g_pageGen;
     send_host_state();
     rt_spawn("page-events", events_task, (void *)(intptr_t)gen);
-  } else if (str_eq(kind, "library-pick")) {
+  } else if (str_eq(kind, "help-capture")) {
+    capture_help_frame(jv_take(msg, "id"));
+  } else if (str_eq(kind, "library-pick") || str_eq(kind, "credentials-transfer")) {
     // The modal Windows picker must run after the WebView callback has returned.
     if (PostMessageW(g_main, WM_HOST_PICK, (WPARAM)g_pageGen, (LPARAM)msg)) msg = NULL;
+    else {
+      Jv *out = jv_obj();
+      jv_sets(out, "error", "无法打开文件选择窗口。");
+      wipe_string(msg, "password");
+      reply(g_pageGen, jv_take(msg, "id"), 500, out);
+    }
   } else if (str_eq(kind, "api") || str_eq(kind, "library-open")) {
     PageReq *r = xcalloc(1, sizeof *r);
     r->gen = g_pageGen;
@@ -915,6 +1116,31 @@ static HRESULT STDMETHODCALLTYPE on_context_controller(ICoreWebView2CreateCoreWe
   return S_OK;
 }
 
+static void navigate_main(void) {
+  wchar_t *html = themed_html(UI_HTML);
+  ICoreWebView2_NavigateToString(g_webview, html);
+  free(html);
+}
+
+static HRESULT STDMETHODCALLTYPE on_process_failed(ICoreWebView2ProcessFailedEventHandler *self, ICoreWebView2 *sender,
+                                                   ICoreWebView2ProcessFailedEventArgs *args) {
+  COREWEBVIEW2_PROCESS_FAILED_KIND kind;
+  if (g_quitting || sender != g_webview || FAILED(ICoreWebView2ProcessFailedEventArgs_get_ProcessFailedKind(args, &kind)) ||
+      kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED)
+    return S_OK;
+  // Recover on the next window message, outside the WebView2 callback. Cap retries if the
+  // renderer crashes during startup so the tray and the gateway stay available.
+  static ULONGLONG lastReload;
+  ULONGLONG now = GetTickCount64();
+  if (!lastReload || now - lastReload >= 10000) {
+    lastReload = now;
+    ++g_pageGen;
+    PostMessageW(g_main, WM_HOST_RELOAD, 0, 0);
+  }
+  return S_OK;
+}
+HANDLER(ICoreWebView2ProcessFailedEventHandler, on_process_failed)
+
 static HRESULT STDMETHODCALLTYPE on_controller(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *self, HRESULT err,
                                                ICoreWebView2Controller *controller) {
   (void)self;
@@ -930,13 +1156,12 @@ static HRESULT STDMETHODCALLTYPE on_controller(ICoreWebView2CreateCoreWebView2Co
   configure_webview(g_webview);
   EventRegistrationToken tok;
   ICoreWebView2_add_WebMessageReceived(g_webview, &ICoreWebView2WebMessageReceivedEventHandler_obj, &tok);
+  ICoreWebView2_add_ProcessFailed(g_webview, &ICoreWebView2ProcessFailedEventHandler_obj, &tok);
   map_library_assets(g_webview);
   apply_theme();
   resize_webview();
   ICoreWebView2Controller_put_IsVisible(controller, IsWindowVisible(g_main));
-  wchar_t *html = themed_html(UI_HTML);
-  ICoreWebView2_NavigateToString(g_webview, html);
-  free(html);
+  navigate_main();
   return S_OK;
 }
 HANDLER(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, on_controller)
@@ -1014,12 +1239,32 @@ static HRESULT STDMETHODCALLTYPE on_environment(ICoreWebView2CreateCoreWebView2E
 }
 HANDLER(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, on_environment)
 
+static void work_around_clip_animation_crash(void) {
+  wchar_t *version = NULL;
+  HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(NULL, &version);
+  const bool affected = SUCCEEDED(hr) && version && wcsncmp(version, L"156.", 4) == 0;
+  CoTaskMemFree(version);
+  if (!affected) return;
+
+  // Blink 156 can break in pre-paint when a composited clip outlives its page.
+  // Keep CSS clipping on the main thread in this app's WebView profile.
+  static const wchar_t name[] = L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+  static const wchar_t option[] = L" --disable-features=CompositeClipPathAnimation";
+  DWORD existing = GetEnvironmentVariableW(name, NULL, 0);
+  wchar_t *args = xcalloc((size_t)existing + ARRAYSIZE(option), sizeof(*args));
+  if (existing) GetEnvironmentVariableW(name, args, existing);
+  wcscat(args, option);
+  SetEnvironmentVariableW(name, args);
+  free(args);
+}
+
 static void start_webview(void) {
   // The browser profile lives under %LOCALAPPDATA%\QQBot, not next to the exe.
   wchar_t *local = NULL, folder[MAX_PATH];
   folder[0] = 0;
   if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local))) swprintf(folder, MAX_PATH, L"%s\\QQBot\\WebView2", local);
   CoTaskMemFree(local);
+  work_around_clip_animation_crash();
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(NULL, folder[0] ? folder : NULL, NULL, &ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler_obj);
   if (FAILED(hr)) on_environment(NULL, hr, NULL);
 }
@@ -1073,9 +1318,15 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SHOW_MAIN:
       show_main();
       return 0;
+    case WM_HOST_RELOAD:
+      if (g_webview && !g_quitting) navigate_main();
+      return 0;
     case WM_HOST_PICK:
-      if ((int)wp == g_pageGen && !g_quitting) pick_library_file((int)wp, (Jv *)lp);
-      jv_free((Jv *)lp);
+      if ((int)wp == g_pageGen && !g_quitting) pick_page_file((int)wp, (Jv *)lp);
+      else {
+        wipe_string((Jv *)lp, "password");
+        jv_free((Jv *)lp);
+      }
       return 0;
     case WM_TRAY:
       switch (LOWORD(lp)) {
@@ -1162,20 +1413,33 @@ static wchar_t *data_property(void) {
   return hash ? u8_to_w(tfmt("QQBot.Data.%s", hash)) : NULL;
 }
 
+static HWND find_desktop(const wchar_t *prop) {
+  HWND h = NULL;
+  while ((h = FindWindowExW(NULL, h, WND_CLASS, NULL)))
+    if (!prop || GetPropW(h, prop)) return h;
+  return NULL;
+}
+
 bool host_request_start(void) {
-  HWND h = FindWindowW(WND_CLASS, NULL);
   wchar_t *prop = data_property();
-  bool sent = h && prop && GetPropW(h, prop) && PostMessageW(h, WM_COMMAND, ID_START, 0);
+  HWND h = prop ? find_desktop(prop) : NULL;
   free(prop);
-  return sent;
+  return h && PostMessageW(h, WM_COMMAND, ID_START, 0);
 }
 
 int host_main(bool autostart) {
   g_inst = GetModuleHandleW(NULL);
-  HANDLE mutex = CreateMutexW(NULL, TRUE, MUTEX_NAME);
-  if (GetLastError() == ERROR_ALREADY_EXISTS) { // one per user: wake the running one instead
-    HWND other = FindWindowW(WND_CLASS, NULL);
+  wchar_t *prop = data_property();
+  // Find an older build using the same folder as well as windows using the current mutex.
+  HWND other = find_desktop(prop);
+  wchar_t mutexName[128];
+  if (prop) swprintf(mutexName, ARRAYSIZE(mutexName), L"Local\\%ls", prop);
+  HANDLE mutex = CreateMutexW(NULL, TRUE, prop ? mutexName : MUTEX_NAME);
+  if (other || GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (!other) other = find_desktop(prop);
     if (other && !autostart) PostMessageW(other, WM_SHOW_MAIN, 0, 0);
+    if (mutex) CloseHandle(mutex);
+    free(prop);
     return 0;
   }
   (void)mutex;
@@ -1197,7 +1461,6 @@ int host_main(bool autostart) {
   UINT sys = GetDpiForSystem();
   g_main = CreateWindowExW(0, WND_CLASS, APP_TITLE, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1200, (int)sys, 96),
                            MulDiv(800, (int)sys, 96), NULL, NULL, g_inst, NULL);
-  wchar_t *prop = data_property();
   if (prop) SetPropW(g_main, prop, (HANDLE)1);
   free(prop);
   theme_load();

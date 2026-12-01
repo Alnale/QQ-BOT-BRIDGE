@@ -174,7 +174,7 @@ export function initIdleGlitch(): void {
   };
   const fire = () => {
     next();
-    if (still() || document.hidden) return;
+    if (still() || document.hidden || document.querySelector('#intro, #app.help-open, body > .help-drop')) return;
     const roll = Math.random();
     const ms = rand(150, 260);
     const peak = rand(0.45, 0.85);

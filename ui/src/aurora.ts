@@ -9,7 +9,8 @@
 //     the far one, so changing page travels through it with depth. Position, tint, the angle of the
 //     light and how much gas there is all ride on springs, so a change never steps, not even when the
 //     page changes again mid-way;
-//   - a page change speeds the flow and stirs a vortex under the new tab;
+//   - a page change speeds the flow and stirs a vortex under the new tab (under 熔流, a needle of molten
+//     gold shoots in from a random edge instead; fluid.ts);
 //   - the pointer drags the gas behind it. Both go into a small wake field (a displacement map that
 //     carries itself along, spreads and fades) when the GPU can render half floats; otherwise the
 //     vortex is drawn directly and the pointer is ignored.
@@ -17,7 +18,7 @@
 // still frame under prefers-reduced-motion. Without WebGL the CSS lights (.aurora i) stay instead.
 
 import { isDark, onTheme, theme } from './theme.ts';
-import { createFluid, type Fluid, type FluidLook } from './fluid.ts';
+import { createFluid, type Fluid, type FloodFront, type FluidLook } from './fluid.ts';
 
 type GL = WebGLRenderingContext | WebGL2RenderingContext;
 
@@ -304,8 +305,6 @@ let wakeRead = 0;
 let wakeEnergy = 0;
 let blank: WebGLTexture | null = null;
 
-// a 2D canvas that gets a copy of every frame (the help page's drop shows the gas through it)
-let mirror: CanvasRenderingContext2D | null = null;
 
 // the pointer, in field units, and how fast it is moving
 let ptr: [number, number] = [0, 0];
@@ -316,6 +315,7 @@ let ptrAt = 0;
 let burstAt = -1;
 let burstDir = 1;
 let burstCentre: [number, number] = [0, 0.3];
+let burstGold = true; // under 熔流: whether this page change shoots gold in (the help page casts its own)
 const BURST_T = 0.24; // seconds to the strongest turn
 
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -358,7 +358,9 @@ function palette(): void {
     const x = color(v);
     return [x[0], x[1], x[2], Math.min(1, x[3])];
   };
-  fluidLook = { base: [base[0], base[1], base[2]], c1: c('--aurora-1'), c2: c('--aurora-2'), c3: c('--aurora-3'), c4: c('--aurora-4'), light: pos[3], kick: 0 };
+  const au = color('--aurora-gold');
+  const gold: [number, number, number] = au[0] + au[1] + au[2] > 0 ? [au[0], au[1], au[2]] : [1, 0.78, 0.18];
+  fluidLook = { base: [base[0], base[1], base[2]], gold, c1: c('--aurora-1'), c2: c('--aurora-2'), c3: c('--aurora-3'), c4: c('--aurora-4'), light: pos[3], kick: 0 };
 }
 
 function halfFloatTarget(w: number, h: number): { tex: WebGLTexture; fb: WebGLFramebuffer } | null {
@@ -447,7 +449,7 @@ function drawFluid(dt: number): void {
   if (dt > 0) {
     if (burstAt >= 0 && burstAt !== fluidBurst) {
       fluidBurst = burstAt;
-      fluid.spin(burstCentre[0] / aspect + 0.5, burstCentre[1] + 0.5, burstDir);
+      if (burstGold) fluid.inject();
     }
     const speed = Math.hypot(ptrVel[0], ptrVel[1]);
     if (speed > 0.02) fluid.push(ptr[0] / aspect + 0.5, ptr[1] + 0.5, ptrVel[0] / aspect, ptrVel[1]);
@@ -462,7 +464,6 @@ function draw(dt = 0): void {
   if (!gl || !canvas) return;
   if (fluid) {
     drawFluid(dt);
-    copyMirror();
     return;
   }
   const burst = burstNow();
@@ -501,18 +502,6 @@ function draw(dt = 0): void {
   gl.uniform1f(loc.uLight, pos[3]);
   gl.uniform1f(loc.uCover, pos[4]);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  copyMirror();
-}
-
-// copied in the same task as the draw, so the drawing buffer is still there to read
-function copyMirror(): void {
-  if (!mirror || !canvas) return;
-  const m = mirror.canvas;
-  if (m.width !== canvas.width || m.height !== canvas.height) {
-    m.width = canvas.width;
-    m.height = canvas.height;
-  }
-  mirror.drawImage(canvas, 0, 0);
 }
 
 function tick(now: number): void {
@@ -700,13 +689,29 @@ export function auroraPage(page: string, rate = SPRING): void {
   }
 }
 
+// The field as it looks now, copied onto a 2D canvas (at the field's own resolution), so it can be
+// laid over the window while the theme changes underneath and then wiped away (intro.ts). The copy
+// is taken right after a fresh draw, while the drawing buffer still holds it. Null without WebGL.
+export function auroraSnapshot(): HTMLCanvasElement | null {
+  if (!gl || !canvas) return null;
+  draw();
+  const copy = document.createElement('canvas');
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  const ctx = copy.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(canvas, 0, 0);
+  return copy;
+}
+
 // A page change: quicken the flow, brighten a little and stir a vortex under the new tab (d = +1 when
-// the pages travel right, -1 left; it sets which way the vortex turns). Returns false when there is
-// no live field.
-export function auroraKick(d: number, from?: DOMRect): boolean {
+// the pages travel right, -1 left; it sets which way the vortex turns); under 熔流, fire a needle of gold
+// in from an edge unless gold is false. Returns false when there is no live field.
+export function auroraKick(d: number, from?: DOMRect, gold = true): boolean {
   if (!gl) return false;
   if (still()) return true;
   kick = 1;
+  burstGold = gold;
   burstDir = -d;
   const at = from ? toField(from.left + from.width / 2, from.bottom) : ([0, 0.3] as [number, number]);
   burstCentre = [at[0], at[1] - 0.08];
@@ -715,17 +720,30 @@ export function auroraKick(d: number, from?: DOMRect): boolean {
   return true;
 }
 
-// Copies every frame of the gas into the given canvas, from now until called with null, so another
-// layer can show exactly the same light. It is drawn once at once so the copy never starts empty.
-// Returns false when there is no live field to copy.
-export function auroraMirror(into: HTMLCanvasElement | null): boolean {
-  if (!into) {
-    mirror = null;
-    return true;
-  }
-  if (!gl || !canvas) return false;
-  mirror = into.getContext('2d', { alpha: false });
-  if (!mirror) return false;
-  draw();
-  return true;
+// The help page's flood (help-cast.ts) while 熔流's fluid is running; null without it, or under reduced
+// motion. Positions and the radius are in window pixels; map() is the reveal mask as it stands.
+export interface Flood {
+  front(x: number, y: number, r: number, f: Pick<FloodFront, 'paint' | 'push' | 'swirl'>): void;
+  // a needle of gold from (ax, ay) to (bx, by), taking t seconds
+  needle(ax: number, ay: number, bx: number, by: number, t: number, impact?: number): void;
+  map(): { data: Uint8Array; w: number; h: number } | null;
+  end(): void;
+}
+
+export function auroraFlood(dir: 1 | -1): Flood | null {
+  if (!fluid || !running || still()) return null;
+  const f = fluid;
+  f.floodReset(dir);
+  return {
+    front(x, y, r, o) {
+      if (fluid === f) f.flood({ x: x / innerWidth, y: 1 - y / innerHeight, r: r / innerHeight, dir, ...o });
+    },
+    needle(ax, ay, bx, by, t, impact) {
+      if (fluid === f) f.needle(ax / innerWidth, 1 - ay / innerHeight, bx / innerWidth, 1 - by / innerHeight, t, impact);
+    },
+    map: () => (fluid === f ? f.revealMap() : null),
+    end() {
+      if (fluid === f) f.flood(null);
+    },
+  };
 }

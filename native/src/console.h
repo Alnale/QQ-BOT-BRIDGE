@@ -9,6 +9,8 @@ void console_personas_changed(void);
 
 // The same API without HTTP, for the desktop window: status, *out = the answer (caller frees).
 int console_call(const char *method, const char *path, const Jv *body, Jv **out);
+Jv *console_verify_credentials(const Jv *draft);
+int console_save_credentials(const Jv *draft, Jv **out); // desktop only
 
 // Live events (/api/events) to any listener. Runs on the caller's task until the sink goes away.
 typedef struct {

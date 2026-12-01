@@ -8,7 +8,6 @@
 #include "version.h"
 
 #define GATEWAY_VERSION "v" QQBOT_RELEASE_VERSION
-#define OWNER_OPENID "D46A24819925CA0DF842F572358C8120"   // the owner's openid
 #define PASSIVE_REPLY_LIMIT 4
 #define PASSIVE_WINDOW_MS (60LL * 60 * 1000)
 #define MEDIA_UPLOAD_LIMIT (5 * 1024 * 1024)
@@ -32,14 +31,16 @@ typedef struct {
 bool strlist_has(const StrList *l, const char *s);
 
 typedef struct {
-  char *appId, *appSecret, *apiBase, *useMarkdownMode, *agyModel, *agyProfile, *claudeBin, *agyBin, *mcpToken, *activeEnvPath;
-  char *agyMcpClient;
+  char *appId, *appSecret, *ownerOpenid, *apiBase, *useMarkdownMode, *agyModel, *agyProfile, *claudeBin, *agyBin, *mcpToken, *activeEnvPath;
+  char *agyMcpClient, *credentialVersion;
+  bool credentialsUnreadable;
   bool sandbox, typingNotify, streamC2c, enableInteraction, enableGroupMemberEvent, groupContext, allowGroups;
   int groupReplyLimit; // 0: none
   int claudeTimeoutSec, agyTimeoutSec, cliIdleMinutes, cliMaxResident, mcpPort;
   StrList allowedUsers, guestUsers, claudeAllowedUsers, adminUsers, allowedGroups;
 } Config;
 const Config *config_load(void);                 // temporary
+bool config_save_credentials(const char *appId, const char *appSecret, const char *ownerOpenid);
 char *config_get(const char *key, const char *fallback);   // one setting: environment first, then .env
 
 // ---- models ----
@@ -141,6 +142,7 @@ typedef struct {
 bool qerr_has(const QErr *e, const char *needle);
 
 char *qq_access_token(const Config *cfg, bool force, QErr *err);      // yields
+char *qq_verify_token(const char *appId, const char *appSecret, QErr *err); // yields; does not write token-cache.json
 Jv *qq_api(const char *path, const char *method, const Jv *body, const Config *cfg, QErr *err);   // yields; NULL on error
 char *qq_gateway_url(const Config *cfg, QErr *err);
 

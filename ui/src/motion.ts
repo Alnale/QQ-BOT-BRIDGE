@@ -150,6 +150,12 @@ export function stagger(scope: ParentNode, selector: string, delay = 160, limit 
     );
 }
 
+export function cancelClipAnimations(root: Element): void {
+  for (const animation of root.getAnimations({ subtree: true })) {
+    if (animation.effect instanceof KeyframeEffect && animation.effect.getKeyframes().some((frame) => frame.clipPath)) animation.cancel();
+  }
+}
+
 // the glass sheets of a page, and the rows and blocks inside them
 const SHEETS =
   '.list-pane, .split > .detail, .page-body > .table-wrap, .page-body > .empty, .actionbar, .address, #page-clients .table-wrap, #page-clients .scroll > .empty, .settings > section, .library-results, .library-detail, .library-toolbar';
@@ -178,7 +184,7 @@ function scanIn(page: HTMLElement, delay: number): void {
 // "leaving") until it has gone, but takes no input. The tab's glitch and the aurora carry the drama;
 // the pages themselves change quietly and quickly underneath: the old one sinks away out of focus,
 // the new one tips up from a slight angle (3D settling into 2D) while its sheets scan in.
-export function cut(stage: HTMLElement, from: HTMLElement | null, to: HTMLElement, dir: number): void {
+export function cut(stage: HTMLElement, from: HTMLElement | null, to: HTMLElement, dir: number, animate = true): void {
   const seq = ++cutSeq;
   for (const p of stage.querySelectorAll<HTMLElement>('.page')) {
     for (const an of p.getAnimations()) if (an.effect && (an.effect as KeyframeEffect).target === p) an.cancel();
@@ -186,6 +192,7 @@ export function cut(stage: HTMLElement, from: HTMLElement | null, to: HTMLElemen
     if (p !== to) p.classList.remove('active');
   }
   to.classList.add('active');
+  if (!animate) return;
   if (still()) {
     if (from && from !== to) to.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 });
     return;
@@ -313,6 +320,38 @@ export function moveLens(nav: HTMLElement, target: HTMLElement, instant = false)
   if (!auroraKick(d, target.getBoundingClientRect())) surgeCss(d);
 }
 
+// The lens arriving on the active tab with nothing before it (the window coming out of the intro):
+// it bursts out of a point in a spray of shards and the tab's label decodes, without the beam.
+export function lensArrive(nav: HTMLElement, delay = 0): void {
+  const lens = nav.querySelector<HTMLElement>('.lens:not(.ghost)');
+  const target = nav.querySelector<HTMLElement>('button.active');
+  if (!lens || !target) return;
+  moveLens(nav, target, true);
+  if (still()) return;
+  for (const an of lens.getAnimations()) an.cancel();
+  const x = target.offsetLeft;
+  lensIn(lens, x, getComputedStyle(lens).boxShadow, 460, delay);
+  shards(nav, x, target.offsetTop, target.offsetWidth, target.offsetHeight, 'out', delay, 22);
+  const to = label(target);
+  if (to) {
+    channels(to, 'in', 520, delay);
+    decode(to, 420, delay);
+  }
+}
+
+// A part of the window settling into place from dy pixels away (the bar from above, the log and the
+// status bar from below). Only opacity and transform: these parts carry backdrop filters.
+export function settleIn(el: Element | null, dy: number, delay = 0, duration = 680): void {
+  if (!el || still()) return;
+  el.animate(
+    [
+      { opacity: 0, transform: `translateY(${dy}px)` },
+      { opacity: 1, transform: 'none' },
+    ],
+    { duration, delay, easing: EASE_OUT, fill: 'backwards' },
+  );
+}
+
 // ---- the bot's name ----
 
 let markState = '';
@@ -332,7 +371,7 @@ export function setMark(state: string, name: string): void {
   if (state === markState) return;
   const first = !markState;
   markState = state;
-  if (first || still() || !title) return;
+  if (first || still() || !title?.getClientRects().length) return;
   channels(title, 'in', 560);
 }
 
@@ -358,7 +397,8 @@ function pointerLight(): void {
     (e) => {
       if (still() || e.button !== 0) return;
       const el = (e.target as Element | null)?.closest?.('button:not(:disabled), .library-row') as HTMLElement | null;
-      if (!el) return;
+      // These controls already have feedback from their transition and can be hidden at its handoff.
+      if (!el || el.matches('#btnHelp, #btnHelpBack, .intro-replay, .intro button')) return;
       const r = el.getBoundingClientRect();
       const size = Math.hypot(r.width, r.height) * 2;
       const ink = document.createElement('span');

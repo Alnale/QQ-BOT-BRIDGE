@@ -31,13 +31,12 @@ jobs:
         shell: pwsh
         run: |
           $env:Path = "C:\Program Files\LLVM\bin;$env:Path"
-          cmd /d /c native\build.cmd --test-only
+          cmd /d /c native\build.cmd --dist
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run test:unit
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item native/out/QQBot.exe QQBot.exe
       - name: Publish the executable
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: gh release create $env:GITHUB_REF_NAME QQBot.exe --verify-tag --generate-notes --latest
+        run: gh release create $env:GITHUB_REF_NAME dist/QQBot.exe --verify-tag --generate-notes --latest

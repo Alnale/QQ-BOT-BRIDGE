@@ -65,9 +65,50 @@ export function setThemePref(next: ThemePref, save: (p: ThemePref) => void): voi
   save(next);
 }
 
-// The host reported the stored preference (on start, and after another window changed it).
+// The host reported the stored preference (on start, and after another window changed it). While the
+// intro holds the theme, the report is only kept for when it lets go.
+let held = false;
+let heldPref: ThemePref | null = null;
+let awaiting: ThemePref | null = null; // a theme just saved, until the host reports it back
 export function syncThemePref(next: unknown): void {
-  if (valid(next) && next !== pref) change(next);
+  if (!valid(next)) return;
+  if (held) {
+    heldPref = next;
+    return;
+  }
+  if (awaiting) {
+    if (next === awaiting) awaiting = null;
+    return;
+  }
+  if (next !== pref) change(next);
+}
+
+// The intro (intro.ts) shows each theme in turn: at once, with no cross-fade of its own (it runs its
+// own transition round this) and without keeping it.
+export function showThemePref(next: ThemePref): void {
+  if (!valid(next)) return;
+  pref = next;
+  document.documentElement.dataset.themePref = next;
+  apply();
+}
+
+// While held, the host's reports do not change the theme. Letting go applies the last one reported,
+// unless keep names a theme the intro has just saved: then reports are ignored until the host has it
+// (a report already on its way would otherwise put the old theme back for a moment).
+export function holdTheme(on: boolean, keep?: ThemePref): void {
+  held = on;
+  if (on) {
+    heldPref = pref;
+    return;
+  }
+  const next = heldPref;
+  heldPref = null;
+  if (keep) {
+    awaiting = keep;
+    setTimeout(() => (awaiting = null), 4000);
+    return;
+  }
+  if (next && next !== pref) showThemePref(next);
 }
 
 export function initTheme(): void {

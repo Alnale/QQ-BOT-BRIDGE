@@ -4,6 +4,7 @@
 #include "net.h"
 #include "rt.h"
 #include <bcrypt.h>
+#include <wincrypt.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +15,11 @@
 // owner and commands
 // ---------------------------------------------------------------------------------------------
 
-bool is_owner(const char *openid) { return str_eq(openid, OWNER_OPENID); }
+bool is_owner(const char *openid) {
+  if (!openid || !*openid) return false;
+  const Config *cfg = config_load();
+  return *cfg->ownerOpenid && str_eq(openid, cfg->ownerOpenid);
+}
 
 // ASCII case-insensitive prefix match of `word` at s; returns the byte length or 0.
 static size_t match_word(const char *s, const char *word) {
@@ -145,6 +150,71 @@ static char *get_from(const Jv *merged, const char *key, const char *fallback) {
   return tdup(fallback);
 }
 
+// A desktop configuration takes precedence as one complete set of credentials.
+static Jv *g_credentials;
+static bool g_credentialsLoaded, g_credentialsUnreadable;
+static int64_t g_credentialsMtime, g_credentialsSize;
+
+static const Jv *load_credentials(void) {
+  char *path = tkeep(data_path("qq-credentials.dat"));
+  int64_t mtime = file_mtime_ms(path), size = file_size(path);
+  if (g_credentialsLoaded && mtime == g_credentialsMtime && size == g_credentialsSize) return g_credentials;
+
+  g_credentialsLoaded = true;
+  g_credentialsMtime = mtime;
+  g_credentialsSize = size;
+  jv_free(g_credentials);
+  g_credentials = NULL;
+  size_t len = 0;
+  char *bytes = size > 8192 ? NULL : file_read(path, &len);
+  DWORD error = bytes || size > 8192 ? ERROR_INVALID_DATA : GetLastError();
+  g_credentialsUnreadable = error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+  if (!bytes) return NULL;
+
+  DATA_BLOB encrypted = {(DWORD)len, (BYTE *)bytes}, plain = {0};
+  if (CryptUnprotectData(&encrypted, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plain)) {
+    Jv *saved = jv_parsen((const char *)plain.pbData, plain.cbData);
+    SecureZeroMemory(plain.pbData, plain.cbData);
+    LocalFree(plain.pbData);
+    if (*jv_gets(saved, "appId", "") && *jv_gets(saved, "appSecret", "") && *jv_gets(saved, "version", "")) {
+      g_credentials = saved;
+      g_credentialsUnreadable = false;
+    } else {
+      jv_free(saved);
+    }
+  }
+  free(bytes);
+  return g_credentials;
+}
+
+bool config_save_credentials(const char *appId, const char *appSecret, const char *ownerOpenid) {
+  char *path = tkeep(data_path("qq-credentials.dat"));
+  FileLock *lock = flock_acquire(path);
+  if (!lock) return false;
+
+  const Jv *current = load_credentials();
+  Jv *saved = jv_obj();
+  jv_sets(saved, "appId", appId);
+  jv_sets(saved, "appSecret", appSecret);
+  jv_sets(saved, "ownerOpenid", ownerOpenid);
+  if (str_eq(jv_gets(current, "appId", NULL), appId) && str_eq(jv_gets(current, "appSecret", NULL), appSecret))
+    jv_sets(saved, "version", jv_gets(current, "version", ""));
+  else
+    jv_set(saved, "version", jv_str_own(random_hex(16)));
+
+  char *json = jv_stringify(saved, 0);
+  DATA_BLOB plain = {(DWORD)strlen(json), (BYTE *)json}, encrypted = {0};
+  bool ok = CryptProtectData(&plain, L"QQ Bot", NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &encrypted) &&
+            file_write_atomic(path, encrypted.pbData, encrypted.cbData);
+  LocalFree(encrypted.pbData);
+  SecureZeroMemory(json, plain.cbData);
+  free(json);
+  jv_free(saved);
+  if (ok) g_credentialsLoaded = false;
+  flock_release(lock);
+  return ok;
+}
+
 char *config_get(const char *key, const char *fallback) {
   char *active;
   Jv *merged = load_env_files(&active);
@@ -193,8 +263,18 @@ const Config *config_load(void) {
   Config *c = talloc(sizeof *c);
   memset(c, 0, sizeof *c);
 #define GET(k, f) get_from(m, k, f)
-  c->appId = GET("QQ_APP_ID", "");
-  c->appSecret = GET("QQ_APP_SECRET", "");
+  const Jv *saved = load_credentials();
+  c->credentialsUnreadable = g_credentialsUnreadable;
+  if (saved || c->credentialsUnreadable) {
+    c->appId = tdup(jv_gets(saved, "appId", ""));
+    c->appSecret = tdup(jv_gets(saved, "appSecret", ""));
+    c->ownerOpenid = tdup(jv_gets(saved, "ownerOpenid", ""));
+    c->credentialVersion = tdup(jv_gets(saved, "version", ""));
+  } else {
+    c->appId = GET("QQ_APP_ID", "");
+    c->appSecret = GET("QQ_APP_SECRET", "");
+    c->ownerOpenid = GET("QQ_OWNER_OPENID", "");
+  }
   c->sandbox = word_in(GET("QQ_SANDBOX", "false"), TRUE_WORDS);
   char *base = GET("QQ_API_BASE", c->sandbox ? "https://sandbox.api.sgroup.qq.com" : "https://api.bot.qq.com");
   size_t bl = strlen(base);
@@ -224,14 +304,16 @@ const Config *config_load(void) {
   c->mcpPort = clampi(js_number_or(GET("QQ_MCP_PORT", "18790"), 0), 0, 65535);
   c->mcpToken = GET("QQ_MCP_TOKEN", "");
 
-  // The owner always may chat. ALLOWED_USERS only adds guests who can chat with Gemini.
+  // The owner (QQ_OWNER_OPENID) always may chat. ALLOWED_USERS adds guests who can chat with Gemini.
   StrList listed = split_list(GET("ALLOWED_USERS", ""));
   for (size_t i = 0; i < listed.len; i++)
-    if (!is_owner(listed.items[i])) strlist_add(&c->guestUsers, listed.items[i]);
-  strlist_add(&c->allowedUsers, OWNER_OPENID);
+    if (!*c->ownerOpenid || !str_eq(listed.items[i], c->ownerOpenid)) strlist_add(&c->guestUsers, listed.items[i]);
+  if (*c->ownerOpenid) strlist_add(&c->allowedUsers, c->ownerOpenid);
   for (size_t i = 0; i < c->guestUsers.len; i++) strlist_add(&c->allowedUsers, c->guestUsers.items[i]);
-  strlist_add(&c->claudeAllowedUsers, OWNER_OPENID);
-  strlist_add(&c->adminUsers, OWNER_OPENID);
+  if (*c->ownerOpenid) {
+    strlist_add(&c->claudeAllowedUsers, c->ownerOpenid);
+    strlist_add(&c->adminUsers, c->ownerOpenid);
+  }
   StrList groups = split_list(GET("ALLOWED_GROUPS", ""));
   bool disabledByList = groups.len > 0;
   for (size_t i = 0; i < groups.len; i++)
@@ -1150,26 +1232,10 @@ static void set_err(QErr *err, int status, const char *message, const Jv *data) 
   err->deliveryUncertain = false;
 }
 
-char *qq_access_token(const Config *cfg, bool force, QErr *err) {
-  if (!*cfg->appId || !*cfg->appSecret) {
-    set_err(err, 0, tfmt("Missing QQ_APP_ID or QQ_APP_SECRET in %s", cfg->activeEnvPath), NULL);
-    return NULL;
-  }
-  char *cacheFile = tkeep(data_path("token-cache.json"));
-  if (!force) {
-    Jv *c = json_read_file(cacheFile);
-    const char *tok = jv_gets(c, "accessToken", NULL);
-    Jv *exp = jv_get(c, "expiresAt");
-    if (str_eq(jv_gets(c, "appId", NULL), cfg->appId) && tok && *tok && jv_is(exp, JV_NUM) && now_ms() < exp->n - 90000) {
-      char *t = tdup(tok);
-      jv_free(c);
-      return t;
-    }
-    jv_free(c);
-  }
+static char *qq_fetch_token(const char *appId, const char *appSecret, const Config *cacheFor, QErr *err) {
   Jv *body = jv_obj();
-  jv_sets(body, "appId", cfg->appId);
-  jv_sets(body, "clientSecret", cfg->appSecret);
+  jv_sets(body, "appId", appId);
+  jv_sets(body, "clientSecret", appSecret);
   char *json = tkeep(jv_stringify(body, 0));
   jv_free(body);
   char *url = config_get("QQ_TOKEN_ENDPOINT", "https://bots.qq.com/app/getAppAccessToken");
@@ -1182,34 +1248,64 @@ char *qq_access_token(const Config *cfg, bool force, QErr *err) {
   }
   Jv *data = jv_parsen(r->body, r->len);
   if (!data) {
-    set_err(err, r->status, tfmt("getAppAccessToken returned non-JSON (%d): %s", r->status, r->body), NULL);
+    set_err(err, r->status, tfmt("getAppAccessToken returned non-JSON (%d)", r->status), NULL);
     http_resp_free(r);
     return NULL;
   }
   const char *tok = jv_gets(data, "access_token", NULL);
   if (r->status < 200 || r->status >= 300 || !tok || !*tok) {
-    char *d = tkeep(jv_stringify(data, 0));
-    set_err(err, r->status, tfmt("getAppAccessToken failed (%d): %s", r->status, d), NULL);
+    int64_t code = jv_geti(data, "code", jv_geti(data, "ret", 0));
+    set_err(err, r->status, tfmt("getAppAccessToken failed (HTTP %d, QQ %lld)", r->status, (long long)code), NULL);
     jv_free(data);
     http_resp_free(r);
     return NULL;
   }
-  double expires = 0;
-  Jv *ein = jv_get(data, "expires_in");
-  if (jv_is(ein, JV_NUM)) expires = ein->n;
-  else if (jv_is(ein, JV_STR)) expires = atof(ein->s);
-  if (!(expires > 0)) expires = 7200;
-  Jv *cache = jv_obj();
-  jv_sets(cache, "appId", cfg->appId);
-  jv_sets(cache, "accessToken", tok);
-  jv_setn(cache, "expiresAt", (double)now_ms() + expires * 1000);
-  jv_set(cache, "fetchedAt", jv_str_own(iso_time(now_ms())));
-  json_write_atomic(cacheFile, cache);
-  jv_free(cache);
+  if (cacheFor) {
+    double expires = 0;
+    Jv *ein = jv_get(data, "expires_in");
+    if (jv_is(ein, JV_NUM)) expires = ein->n;
+    else if (jv_is(ein, JV_STR)) expires = atof(ein->s);
+    if (!(expires > 0)) expires = 7200;
+    char *cacheFile = tkeep(data_path("token-cache.json"));
+    Jv *cache = jv_obj();
+    jv_sets(cache, "appId", appId);
+    if (cacheFor->credentialVersion) jv_sets(cache, "credentialVersion", cacheFor->credentialVersion);
+    jv_sets(cache, "accessToken", tok);
+    jv_setn(cache, "expiresAt", (double)now_ms() + expires * 1000);
+    jv_set(cache, "fetchedAt", jv_str_own(iso_time(now_ms())));
+    json_write_atomic(cacheFile, cache);
+    jv_free(cache);
+  }
   char *out = tdup(tok);
   jv_free(data);
   http_resp_free(r);
   return out;
+}
+
+char *qq_verify_token(const char *appId, const char *appSecret, QErr *err) {
+  return qq_fetch_token(appId, appSecret, NULL, err);
+}
+
+char *qq_access_token(const Config *cfg, bool force, QErr *err) {
+  if (!*cfg->appId || !*cfg->appSecret) {
+    set_err(err, 0, tfmt("Missing QQ_APP_ID or QQ_APP_SECRET in %s", cfg->activeEnvPath), NULL);
+    return NULL;
+  }
+  char *cacheFile = tkeep(data_path("token-cache.json"));
+  if (!force) {
+    Jv *c = json_read_file(cacheFile);
+    const char *tok = jv_gets(c, "accessToken", NULL);
+    Jv *exp = jv_get(c, "expiresAt");
+    if (str_eq(jv_gets(c, "appId", NULL), cfg->appId) &&
+        str_eq(jv_gets(c, "credentialVersion", NULL), cfg->credentialVersion) &&
+        tok && *tok && jv_is(exp, JV_NUM) && now_ms() < exp->n - 90000) {
+      char *t = tdup(tok);
+      jv_free(c);
+      return t;
+    }
+    jv_free(c);
+  }
+  return qq_fetch_token(cfg->appId, cfg->appSecret, cfg, err);
 }
 
 static Jv *qq_api_once(const char *path, const char *method, const Jv *body, const Config *cfg, bool retryAuth, QErr *err) {

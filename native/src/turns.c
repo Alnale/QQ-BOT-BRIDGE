@@ -429,15 +429,16 @@ static bool g_nudgeBusy;
 static void nudge_tick(void *unused) {
   (void)unused;
   if (g_nudgeBusy || !gateway_bot_running()) return;
-  g_nudgeBusy = true;
   const Config *cfg = config_load();
+  if (!*cfg->ownerOpenid) return;
+  g_nudgeBusy = true;
   int64_t now = now_ms();
   SYSTEMTIME b;
   beijing(now, &b);
   int mins = b.wHour * 60 + b.wMinute;
   double idleLimit = env_ms("QQ_NUDGE_IDLE_MS", 6 * HOUR_MS), repeat = env_ms("QQ_NUDGE_REPEAT_MS", 24 * HOUR_MS);
   if (mins >= NUDGE_FROM_MIN && mins < NUDGE_UNTIL_MIN) {
-    const char *chatKey = "c2c:" OWNER_OPENID;
+    const char *chatKey = tfmt("c2c:%s", cfg->ownerOpenid);
     Jv *st = state_read();
     Jv *chat = jv_get(jv_get(st, "chats"), chatKey);
     double lastUserAt = jv_getn(chat, "lastMsgAt", 0), lastNudgeAt = jv_getn(chat, "claudeNudgeAt", 0);
@@ -459,7 +460,7 @@ static void nudge_tick(void *unused) {
       (*pending)++;
       RtChain *chain = rt_chain_enter(tfmt("%s#claude", chatKey));
       Jv *empty = jv_arr();
-      Turn t = {.cfg = cfg, .chatKey = chatKey, .type = "c2c", .targetId = OWNER_OPENID, .senderId = OWNER_OPENID, .senderLabel = "网关定时检查",
+      Turn t = {.cfg = cfg, .chatKey = chatKey, .type = "c2c", .targetId = cfg->ownerOpenid, .senderId = cfg->ownerOpenid, .senderLabel = "网关定时检查",
                 .senderRole = "", .text = nudge_prompt(idleMs, nudgedBefore, now), .model = model, .localMedia = empty, .groupContext = empty};
       claude_dispatch_with(&t, reply_nudge);
       jv_free(empty);

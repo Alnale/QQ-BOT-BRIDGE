@@ -1,11 +1,13 @@
 // Standalone Help & Integration Guide page, opened from the top-left help trigger
-// as a drop of liquid glass that pours out of the button and drains back into it (help-drop.ts).
+// as a drop of liquid glass that pours out of the button and drains back into it (help-drop.ts); under
+// 熔流 it is cast in molten gold that runs out of the button instead (help-cast.ts).
 import { app, on } from './app.ts';
-import { auroraKick, auroraMirror, auroraPage } from './aurora.ts';
+import { auroraFlood, auroraKick, auroraPage } from './aurora.ts';
 import { post } from './bridge.ts';
-import { liquid } from './glass.ts';
-import { isFlowing, playDrop } from './help-drop.ts';
-import { stagger } from './motion.ts';
+import { playCast } from './help-cast.ts';
+import { captureHelpFrame } from './help-cover.ts';
+import { playDrop } from './help-drop.ts';
+import { cancelClipAnimations } from './motion.ts';
 import { h, toast } from './util.ts';
 
 type HelpTab = 'mcp' | 'cli';
@@ -18,7 +20,8 @@ let mcpPanel: HTMLElement | null = null;
 let cliPanel: HTMLElement | null = null;
 let activeTab: HelpTab = 'mcp';
 let opened = false;
-let light: HTMLElement | null = null; // the drop's copy of the aurora, while it moves
+let transitioning = false;
+let helpOrigin: DOMRect | undefined;
 
 function copyBlock(title: string, code: string, copyText = code): HTMLElement {
   const btn = h(
@@ -319,8 +322,6 @@ function setTab(tab: HelpTab): void {
   if (mcpPanel) mcpPanel.hidden = tab !== 'mcp';
   if (cliPanel) cliPanel.hidden = tab !== 'cli';
   if (bodyEl) bodyEl.scrollTop = 0;
-  const shownPanel = tab === 'mcp' ? mcpPanel : cliPanel;
-  if (opened && shownPanel) stagger(shownPanel, '.help-hero, .help-section, .help-step, .help-code', 20, 12);
 }
 
 export function isHelpOpen(): boolean {
@@ -369,8 +370,6 @@ export function initHelp(host: HTMLElement): void {
   bodyEl = h('div', { class: 'help-body' }, mcpPanel, cliPanel);
 
   screen.replaceChildren(header, bodyEl);
-  liquid(header, { bevel: 24, scale: 52 });
-
   renderMcpPanel();
   renderCliPanel();
   on('overview', renderMcpPanel);
@@ -381,82 +380,44 @@ function homeRect(): DOMRect | undefined {
   return document.getElementById('btnHelp')?.getBoundingClientRect();
 }
 
-// While the drop is moving, the help screen carries its own copy of the aurora, so inside the drop
-// is exactly the page the window settles on and the console under it is simply covered. Without a
-// live field the CSS lights are cloned instead.
-function lightOn(sheet: HTMLElement): void {
-  lightOff();
-  const canvas = h('canvas', { class: 'help-light', 'aria-hidden': 'true' }) as HTMLCanvasElement;
-  sheet.prepend(canvas);
-  if (auroraMirror(canvas)) {
-    light = canvas;
-    return;
-  }
-  canvas.remove();
-  const field = document.querySelector<HTMLElement>('#app > .aurora');
-  if (!field) return;
-  light = field.cloneNode(true) as HTMLElement;
-  light.classList.add('help-light');
-  sheet.prepend(light);
-}
-
-function lightOff(): void {
-  auroraMirror(null);
-  light?.remove();
-  light = null;
-}
-
 // the gas reaches the help page's place in step with the drop, instead of drifting on after it
 const AURORA_RATE = 4.4;
 
-export async function openHelp(origin?: DOMRect): Promise<void> {
-  if (!screen || opened || isFlowing()) return;
+async function moveHelp(dir: 1 | -1, origin?: DOMRect): Promise<void> {
+  const show = dir > 0;
+  if (!screen || opened === show || transitioning) return;
+  transitioning = true;
   const sheet = screen;
   const appEl = document.getElementById('app')!;
-  const rect = origin ?? homeRect();
-  opened = true;
-  if (bodyEl) bodyEl.scrollTop = 0;
-  renderMcpPanel();
-  auroraKick(1, rect);
-  auroraPage('help', AURORA_RATE);
-  lightOn(sheet);
-
-  await playDrop({
-    dir: 1,
-    origin: rect,
-    sheet,
-    button: document.getElementById('btnHelp'),
-    onStart: () => {
-      sheet.classList.add('open');
-      sheet.hidden = false;
-    },
-    onCovered: () => {
-      appEl.classList.add('help-open');
-      sheet.style.clipPath = '';
-      lightOff();
-    },
-  });
+  if (show) helpOrigin = origin ?? homeRect();
+  const rect = helpOrigin;
+  const onStart = () => {
+    if (show) cancelClipAnimations(appEl);
+    opened = show;
+    sheet.hidden = !show;
+    appEl.classList.toggle('help-open', show);
+    if (show && bodyEl) bodyEl.scrollTop = 0;
+    auroraPage(show ? 'help' : app.page, AURORA_RATE);
+  };
+  try {
+    const frame = await captureHelpFrame();
+    if (!frame) {
+      onStart();
+      return;
+    }
+    const flood = auroraFlood(dir);
+    auroraKick(dir, rect, !flood);
+    const flow = { dir, origin: rect, frame, onStart };
+    await (flood ? playCast({ ...flow, flood }) : playDrop(flow));
+  } finally {
+    transitioning = false;
+  }
 }
 
-export async function closeHelp(): Promise<void> {
-  if (!screen || !opened || isFlowing()) return;
-  const sheet = screen;
-  const appEl = document.getElementById('app')!;
-  const rect = homeRect();
-  auroraKick(-1, rect);
-  auroraPage(app.page, AURORA_RATE);
-  lightOn(sheet);
+export function openHelp(origin?: DOMRect): Promise<void> {
+  return moveHelp(1, origin);
+}
 
-  await playDrop({
-    dir: -1,
-    origin: rect,
-    sheet,
-    button: document.getElementById('btnHelp'),
-    onStart: () => appEl.classList.remove('help-open'),
-  });
-  opened = false;
-  sheet.hidden = true;
-  sheet.classList.remove('open');
-  sheet.style.clipPath = '';
-  lightOff();
+export function closeHelp(): Promise<void> {
+  return moveHelp(-1);
 }

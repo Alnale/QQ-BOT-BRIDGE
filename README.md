@@ -46,17 +46,27 @@ CLI 适配器在 `native\src\sessions.c`。模型路由在 `core.c`，每轮消�
 
 双击本目录里的 **QQBot.exe**。C 网关、Win32 托盘和 TypeScript 界面打包在同一个文件中。窗口使用 WebView2 Runtime，运行机器人无需安装 Node.js。
 
-- **打开时**：机器人没在运行就先启动它，然后显示主窗口。关掉窗口时程序缩到托盘，机器人照常运行；要退出，右键托盘图标。
+- **打开时**：已有凭证时自动连接。第一次打开会进入「设置」，填好 AppID 和 AppSecret 后点「保存并连接」。关掉窗口时程序缩到托盘，机器人照常运行；要退出，右键托盘图标。
 - **托盘图标**：右下角圆点表示状态：绿色已连接 QQ、黄色正在连接、蓝色正在启动、红色出错、灰色没有运行。鼠标停在图标上显示机器人名字；单击打开主窗口；右键菜单可以启动、停止、重启机器人，打开数据文件夹，用记事本查看日志，设置开机自启。从托盘退出会同时停止机器人和常驻 CLI。
 - **主窗口**：顶部是 QQ 连接状态和启动、重启、停止按钮，下面四页：
   - 「常驻进程」：每个 CLI 进程的状态（空闲 / 运行中 / 已结束）、内存。选中一个，右边显示模型、PID、会话 ID、处理了几轮、它启动的子进程（例如它自己的 MCP 服务），以及**实时输出**：发给它的消息、正在生成的文字、用到的工具、报错。可以「重启」（同一个会话换一个新进程）或「停止」（运行中的会中断这一轮）。
   - 「聊天」：每个聊天由谁回复、用什么模型、最近一条消息。可以直接切换模型，或者「提前启动 CLI」，让下一条消息不用等启动。
   - 「MCP 客户端」：哪些客户端在线、各有多少消息在排队；可以复制 MCP 地址和 token。
-  - 「设置」：空闲回收时间、最多常驻个数（立即生效），以及登录 Windows 时自动启动。
+  - 「设置」：QQ 机器人接入、空闲回收时间、最多常驻个数（立即生效），以及登录 Windows 时自动启动。
   - 窗口底部是实时的网关日志，最下面一行是状态栏：常驻个数、MCP 客户端、实时更新是否连上。
 - **开机自启**：在「设置」页或托盘菜单打开。它写的是当前用户的启动项（注册表 `HKCU\…\Run`），登录后只在托盘运行并启动机器人，不弹窗口。切换时会清理旧版启动文件夹里的 `QQ Bot.vbs`。
 - **数据从哪来**：网关在 `http://127.0.0.1:18790/api/` 提供管理接口（只有本机能访问，要带 token），桌面界面通过 WebView2 消息直接调用进程内的同一套处理函数，外部工具可以调用 HTTP 接口。网关不再提供网页。
 - **重新编译**：`native\build.cmd`（先运行 `npm ci` 安装界面构建依赖，需要 Node、clang、Windows SDK 和 MSVC 链接库）。图标由 `native\make-icon.ps1` 从机器人头像生成。
+
+### 单文件分发
+
+运行 `native\build.cmd --dist`，把生成的 `dist\QQBot.exe` 发给使用者。接收者将 EXE 放到可写文件夹，双击打开，填写自己的 QQ 开放平台 AppID 和 AppSecret。Windows x64 需要 WebView2 Runtime。要自动生成模型回复，还需在接收者电脑上安装并登录对应的 Claude Code 或 agy CLI，或接入 MCP 客户端。
+
+「验证凭证」向 QQ 请求一次临时令牌，便于在保存前检查输入。「保存并连接」会保存到本机并启动连接，连接结果显示在窗口顶部。AppID 不变且 AppSecret 留空时，保留现有密钥。保存后的凭证用 Windows 当前用户加密，保存在 `data\qq-credentials.dat`。分发时只发送 EXE，配置、聊天记录和日志由接收者本地生成。
+
+换电脑时，在「设置 → QQ 机器人接入」点「导出凭证」，为当前已保存的 AppID、AppSecret 和主人 OpenID 设置备份密码，生成 `.qqbot-credentials` 文件。备份密码至少 12 个字符。到新电脑点「导入凭证」，使用原密码打开备份。成功导入后，本机凭证会被替换，机器人会尝试连接 QQ。备份只包含这三项接入信息。
+
+升级已有配置时，可在设置里保留原 AppID 和 AppSecret，并填写自己的主人 OpenID。此前依赖程序内置主人身份的安装需要补填此项。可在 QQ 连接后从自己的账号给机器人发一条私聊，查看网关日志中 `Blocked unauthorized c2c sender` 后的 OpenID。OpenID 随机器人而异。
 
 ### 软件更新
 
@@ -164,7 +174,7 @@ Antigravity 插件的 `mcp_config.json` 注册本地 `QQBot.exe mcp-stdio`。QQ 
 
 ## 快速配置与自检
 
-1. **凭证配置**：编辑本目录下的 `.env` 文件，填写 `QQ_APP_ID`、`QQ_APP_SECRET` 与默认模型 `AGY_MODEL=gemini-4-hydrogen-high`。
+1. **凭证配置**：打开「设置 → QQ 机器人接入」，填入 AppID 和 AppSecret。命令行部署可通过环境变量或 `.env` 设置 `QQ_APP_ID`、`QQ_APP_SECRET` 和 `QQ_OWNER_OPENID`。这三项优先使用桌面保存的本机配置，其次使用进程环境变量，再读取 `.env`。
 2. **连接自检**：
    ```powershell
    .\QQBot.exe test-connection
@@ -188,7 +198,7 @@ Antigravity 插件的 `mcp_config.json` 注册本地 `QQBot.exe mcp-stdio`。QQ 
 
 ## 文件位置
 
-- 凭证配置：`<项目目录>\.env`
+- 凭证配置：设置页保存到 `data\qq-credentials.dat`，命令行部署也支持 `.env`。
 - 自检命令：`.\QQBot.exe test-connection`
 - 网关代码：`native\src\`
 - 网关日志：`<项目目录>\data\gateway.log`
@@ -202,7 +212,7 @@ Antigravity 插件的 `mcp_config.json` 注册本地 `QQBot.exe mcp-stdio`。QQ 
 - 两边的人设、会话、历史、排队互相独立；Claude 模式下的 `/new` 只清空 Claude 的对话
 - 桌面「人设卡」里分别管理 Claude、Gemini 和第三方 MCP 的人设。已有卡片留在 Claude，仍写入 `claude-system-prompt.md`，重启 Claude 常驻进程后生效。Gemini 从下一条 QQ 回合读取自己的启用卡。第三方通过 MCP 连接指引和待处理消息读取自己的卡，已连接的客户端可重新连接以刷新指引。
 - 权限：与 Gemini 对齐，完整工具（命令行、读写文件、联网）、免确认执行，并加载 Claude Code 自己的 MCP/连接器以及 Antigravity 的 MCP（Obsidian、agentlimb、表情包 stickers、gemini-api-docs）；能发送本机任意文件、发进度消息，但只会发到当前聊天
-- 主人已硬编码在 `native\src\core.h` 的 `OWNER_OPENID` 里，Claude、`/stop`、`/model global` 只对主人生效（私聊、群聊都一样）
+- 主人由设置页的「主人 OpenID」或 `QQ_OWNER_OPENID` 指定，Claude、`/stop`、`/model global` 只对主人生效（私聊、群聊都一样）。
 - 可选配置（`.env`）：`CLAUDE_TIMEOUT_SEC=900`（默认 900 秒）、`CLAUDE_BIN=<claude.exe 路径>`
 - Claude 的派发和记忆在 `native\src\turns.c` 和 `claude.c`，Claude 的记忆在 `data\claude-state.json`
 
@@ -212,7 +222,7 @@ Antigravity 插件的 `mcp_config.json` 注册本地 `QQBot.exe mcp-stdio`。QQ 
 - **补发没送达的回复**：QQ 因超时或超次数拒收的回复会存进 `data\outbox.json`，你下次发消息时自动补发（最多保留 3 条，24 小时内有效）。
 - **`/stop`（或 `/停止`）**：停止 Claude 在当前聊天正在做的任务，并取消排队的消息。切回 Gemini 后也能用，只要 Claude 还有任务没做完。Claude 忙的时候，新消息会收到"前面还有 N 条"的提示。
 - **语音消息**：直接用 QQ 自带的语音转文字作为消息内容，录音文件改下载为 .wav。
-- **主人硬编码**：主人写死在 `native\src\core.h` 的 `OWNER_OPENID`（机器人接口只给 openid，不给 QQ 号，这个号在私聊和群聊里是同一个 openid）。仅限机器人管理员 Claude、`/stop`、`/new`/`/reset` 和所有 `/model` 指令（包括查看模型列表）。`.env` 的 `ALLOWED_USERS` 现在只用来额外放行“只能和 Gemini 聊”的人，留空就只回应主人。
+- **私聊权限**：设置页按 OpenID 配置主人，`.env` 的 `ALLOWED_USERS` 可额外放行使用 Gemini 的访客。
 - **稳定性**：
   - 三个进程写 `state.json` 时加了文件锁，不会再互相覆盖。
   - 超过一天的 inbox 记录自动清理。

@@ -13,7 +13,8 @@
 @property --mx { syntax: "<length>"; inherits: false; initial-value: -200px; }
 @property --my { syntax: "<length>"; inherits: false; initial-value: -200px; }
 
-:root {
+:root,
+.intro-card[data-theme-card="light"] {
   color-scheme: light;
   --bg: #eceef8;
   --ink: #14152b;
@@ -82,7 +83,8 @@
   --head: calc(var(--bar-h) + 12px); /* the room the floating bar takes at the top of a page */
 }
 
-:root.dark {
+:root.dark,
+.intro-card:not([data-theme-card="light"]) {
   color-scheme: dark;
   --bg: #0b0b1a;
   --ink: #f2f2ff;
@@ -135,7 +137,8 @@
    obsidian: near-black, lightly tinted by what is behind it, frosted less brightly so the metal
    under it stays deep rather than turning the sheets pink, with a warm metallic rim. The accent is
    the liquid's hot pink; danger moves to an orange-red so it never reads as the accent. */
-:root[data-theme="molten"] {
+:root[data-theme="molten"],
+.intro-card[data-theme-card="molten"] {
   --bg: #060104;
   --ink: #fff1f5;
   --ink-2: rgba(255, 232, 240, 0.76);
@@ -182,6 +185,8 @@
   --aurora-3: rgba(222, 108, 52, 0.85);
   --aurora-4: rgba(165, 60, 255, 0.75);
   --aurora-wash: rgba(120, 10, 40, 0.2);
+  /* the gold a page change shoots into the liquid, and the help page is cast in (fluid.ts) */
+  --aurora-gold: rgba(255, 200, 46, 1);
 }
 /* the glitch debris glows in the liquid's pink instead of violet */
 :root[data-theme="molten"] .shard {
@@ -203,8 +208,7 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75), 0 0 8px rgba(6, 1, 4, 0.7);
 }
 /* no frost anywhere: the bar and the log keep only the lens's refraction */
-:root[data-theme="molten"] .top,
-:root[data-theme="molten"] .help-top {
+:root[data-theme="molten"] .top {
   backdrop-filter: var(--lens, ) saturate(1.15);
 }
 :root[data-theme="molten"] .gwlog {
@@ -917,6 +921,7 @@ button.small {
 
 /* fields: wells pressed into the glass */
 input[type="text"],
+input[type="password"],
 input[type="search"],
 input[type="number"],
 input:not([type]),
@@ -1895,9 +1900,9 @@ tr.row:focus-visible {
      leaves a hole under it, and 数据 runs the full width underneath as a strip */
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-areas:
-    "look   look"
     "cred   resident"
     "launch update"
+    "look   look"
     "data   data";
   align-items: stretch;
   gap: var(--gap);
@@ -2078,6 +2083,24 @@ tr.row:focus-visible {
 }
 .field input[type="number"] {
   background: var(--glass-hi);
+}
+.credentials-form {
+  display: grid;
+  gap: 10px;
+}
+.credentials-form .field > label {
+  flex: 0 0 6em;
+}
+.credentials-form .field > input {
+  width: 0;
+  flex: 1;
+  background: var(--glass-hi);
+}
+.credentials-form .msg:empty {
+  display: none;
+}
+.credentials-form .note {
+  margin-bottom: 4px;
 }
 .path {
   min-width: 0;
@@ -2682,6 +2705,24 @@ dialog {
 dialog.library-editor {
   max-width: none;
 }
+.credential-transfer {
+  width: min(430px, 88vw);
+}
+.credential-transfer form,
+.credential-transfer label {
+  display: grid;
+  gap: 10px;
+}
+.credential-transfer label[hidden],
+.credential-transfer .msg:empty {
+  display: none;
+}
+.credential-transfer label {
+  color: var(--ink-2);
+}
+.credential-transfer .dialog-buttons {
+  margin-top: 4px;
+}
 dialog::backdrop {
   background: var(--scrim);
   backdrop-filter: blur(6px) saturate(1.2);
@@ -2856,45 +2897,18 @@ dialog[data-closing]::backdrop {
 /* ---- standalone Help page, and the liquid-glass drop it pours out of (help-drop.ts) ---- */
 
 #app.help-open > :not(.aurora):not(#help-screen) {
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
+  display: none;
 }
 
-/* while the drop moves, the help screen carries a live copy of the aurora (help.ts lightOn), sized and
-   smoothed exactly like the real one, so inside the drop is the page as it will settle */
-.help-screen > .help-light {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-.help-body {
-  position: relative;
-  z-index: 1;
-}
-
-/* the meniscus traced round the drop */
+/* The liquid covers the page switch on its own paint layer. */
 .help-drop {
   position: fixed;
   inset: 0;
   z-index: 41;
   width: 100%;
   height: 100%;
-  overflow: visible;
-  pointer-events: none;
-}
-.help-drop.halo {
-  filter: blur(11px);
-  opacity: 0.42;
-}
-.help-drop.rim {
-  opacity: 0.9;
-}
-:root.dark .help-drop.halo {
-  opacity: 0.58;
+  overflow: hidden;
+  pointer-events: auto;
 }
 
 
@@ -2923,7 +2937,6 @@ dialog[data-closing]::backdrop {
   background:
     radial-gradient(260px circle at var(--gx, -400px) var(--gy, -400px), var(--light), transparent 70%),
     linear-gradient(180deg, var(--glass-hi), var(--glass));
-  backdrop-filter: var(--lens, ) blur(18px) saturate(2);
   box-shadow:
     inset 0 1px 0 var(--glass-rim),
     inset 0 0 0 1px var(--glass-edge),
@@ -3260,4 +3273,221 @@ dialog[data-closing]::backdrop {
 ::view-transition-new(root) {
   animation-duration: 0.7s;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ---- the first-run intro (intro.ts): three glass cards, one per theme ---- */
+
+/* display, not visibility: a hidden-but-laid-out window keeps its own animations and paint tree going
+   under the intro's, and that crashes WebView2 156 (driven: idrive.mjs) */
+#app.intro-open > :not(.aurora) {
+  display: none;
+}
+.intro {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  user-select: none;
+}
+/* words on the liquid carry a shade: the window's own controls under 熔流, and the 熔流 card always */
+:root[data-theme="molten"] :is(.intro-nav, .intro-skip),
+.intro-card[data-theme-card="molten"] {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75), 0 0 8px rgba(6, 1, 4, 0.7);
+}
+/* the field as it was before a change of theme, wiped away over the live one (intro.ts wipeTheme) */
+.intro-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+/* opening out into the window: the controls go first, slid off the edge. Never by opacity: an
+   opacity group over these glass buttons crashes WebView2 156 while the theme wipes. */
+.intro.leaving .intro-nav,
+.intro.leaving .intro-skip {
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.4, 0, 1, 1);
+}
+.intro.leaving .intro-nav {
+  transform: translate(-50%, 140px);
+}
+.intro.leaving .intro-skip {
+  transform: translateY(-90px);
+}
+.intro.leaving .intro-card {
+  pointer-events: none;
+}
+.intro-skip {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  z-index: 20;
+}
+.intro-track {
+  position: absolute;
+  inset: 0 0 96px;
+  animation: intro-arrive 0.46s var(--ease-out) both;
+}
+@keyframes intro-arrive {
+  from {
+    transform: translateY(18px);
+    opacity: 0;
+  }
+}
+.intro-card {
+  color: var(--ink);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  box-sizing: border-box;
+  width: min(540px, calc(100vw - 200px));
+  padding: 30px 34px 30px;
+  border-radius: 30px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--glass-hi) 80%, var(--bg)), color-mix(in srgb, var(--glass) 56%, var(--bg)));
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim),
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 -1px 0 var(--glass-shade),
+    var(--glass-lift);
+  cursor: pointer;
+  transition: transform 0.46s var(--ease-out), opacity 0.26s var(--ease-out);
+}
+.intro-card.active {
+  cursor: default;
+}
+/* a light under the pointer, as on the other glass */
+.intro-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(300px circle at var(--gx, -400px) var(--gy, -400px), var(--light), transparent 70%);
+  opacity: 0.4;
+}
+/* the clear 熔流 glass is darkened under the cards' many words */
+.intro-card[data-theme-card="molten"] {
+  background: linear-gradient(180deg, rgba(40, 8, 20, 0.8), rgba(8, 1, 5, 0.76));
+}
+.intro-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 14px 4px 4px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink-2);
+  font: 600 12px/1 var(--sans);
+  letter-spacing: 0.08em;
+}
+.intro-chip .theme-swatch {
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+}
+.intro-chip .theme-swatch > i::after {
+  display: none;
+}
+.intro-kicker {
+  margin: 22px 0 6px;
+  color: var(--ink-3);
+  font: 600 12px/1 var(--figure);
+  letter-spacing: 0.22em;
+}
+.intro-card h1 {
+  margin: 0;
+  color: var(--ink);
+  font: 750 38px/1.2 var(--sans);
+  letter-spacing: 0.02em;
+}
+.intro-lead {
+  margin: 12px 0 22px;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.7;
+}
+.intro-rows {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.intro-rows li {
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  gap: 13px;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: var(--r-row);
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.intro-rows b {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--ink);
+  font: 650 14px/1.3 var(--sans);
+}
+.intro-rows li span:not(.intro-ico) {
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.intro-ico {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+.intro-ico svg {
+  width: 20px;
+  height: 20px;
+}
+.intro-nav {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  transform: translate(-50%, 0);
+}
+.intro-nav button {
+  min-width: 112px;
+  height: 40px;
+}
+.intro-dots {
+  display: flex;
+  gap: 8px;
+}
+.intro-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ink-4);
+  cursor: pointer;
+  transition: width 0.55s var(--spring), background-color 0.3s;
+}
+.intro-dots i.on {
+  width: 30px;
+  background: var(--accent);
+}
+.intro-replay {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+@media (prefers-reduced-motion: reduce) {
+  .intro-track {
+    animation: none;
+  }
+  .intro-card,
+  .intro-dots i {
+    transition: none;
+  }
 }

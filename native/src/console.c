@@ -243,28 +243,73 @@ static Jv *overview(void) {
   return o;
 }
 
-static Jv *credentials_view(bool reveal) {
-  const Config *cfg = config_load();
-  bool has = cfg->appSecret && *cfg->appSecret;
+static Jv *error_body(const char *message) {
   Jv *o = jv_obj();
-  jv_sets(o, "appId", cfg->appId);
-  jv_setb(o, "hasAppSecret", has);
-  jv_sets(o, "envPath", cfg->activeEnvPath);
-  if (reveal) jv_sets(o, "appSecret", has ? cfg->appSecret : "");
-  else jv_sets(o, "appSecretMasked", has ? "••••••••••••••••" : "");
+  jv_sets(o, "error", message);
   return o;
 }
 
-// Fetches a fresh token from QQ, which is the cheapest way to prove the AppID and AppSecret match.
-static Jv *verify_credentials(void) {
+static Jv *credentials_view(bool reveal) {
   const Config *cfg = config_load();
-  QErr e = {0};
-  char *token = qq_access_token(cfg, true, &e);
+  bool has = *cfg->appSecret;
   Jv *o = jv_obj();
   jv_sets(o, "appId", cfg->appId);
-  jv_setb(o, "ok", token != NULL);
-  if (!token) jv_sets(o, "error", e.message ? e.message : "验证失败");
+  jv_sets(o, "ownerOpenid", cfg->ownerOpenid);
+  jv_setb(o, "hasAppSecret", has);
+  jv_setb(o, "savedLocally", cfg->credentialVersion && !cfg->credentialsUnreadable);
+  jv_setb(o, "unreadable", cfg->credentialsUnreadable);
+  if (!cfg->credentialVersion) jv_sets(o, "envPath", cfg->activeEnvPath);
+  // Keep the legacy reveal endpoint for .env users. Desktop-saved secrets are write-only to clients.
+  if (reveal && !cfg->credentialVersion) jv_sets(o, "appSecret", cfg->appSecret);
+  jv_sets(o, "appSecretMasked", has ? "••••••••••••••••" : "");
   return o;
+}
+
+static bool credential_text(const char *value, size_t limit) {
+  if (strlen(value) > limit) return false;
+  for (const unsigned char *p = (const unsigned char *)value; *p; p++)
+    if (*p < 33 || *p > 126) return false;
+  return true;
+}
+
+static const char *credential_pair(const Config *cfg, const Jv *draft, const char **appId, const char **secret) {
+  *appId = ttrim(jv_gets(draft, "appId", cfg->appId));
+  *secret = ttrim(jv_gets(draft, "appSecret", ""));
+  if (!**secret && str_eq(*appId, cfg->appId)) *secret = cfg->appSecret;
+  if (!**appId || !credential_text(*appId, 256)) return "请输入有效的 AppID。";
+  if (!**secret || !credential_text(*secret, 512)) return "请输入有效的 AppSecret。更换 AppID 时需填写对应的新密钥。";
+  return NULL;
+}
+
+Jv *console_verify_credentials(const Jv *draft) {
+  const char *appId, *secret;
+  const char *error = credential_pair(config_load(), draft, &appId, &secret);
+  QErr e = {0};
+  bool ok = !error && qq_verify_token(appId, secret, &e);
+  Jv *o = jv_obj();
+  jv_sets(o, "appId", appId);
+  jv_setb(o, "ok", ok);
+  if (!ok) jv_sets(o, "error", error ? error : e.status ? e.message : "无法连接 QQ 凭证服务，请检查网络后重试。");
+  return o;
+}
+
+int console_save_credentials(const Jv *draft, Jv **out) {
+  const Config *cfg = config_load();
+  const char *appId, *secret;
+  const char *error = credential_pair(cfg, draft, &appId, &secret);
+  const char *owner = ttrim(jv_gets(draft, "ownerOpenid", str_eq(appId, cfg->appId) ? cfg->ownerOpenid : ""));
+  if (!error && !credential_text(owner, 256)) error = "主人 OpenID 格式不正确。";
+  if (error) {
+    *out = error_body(error);
+    return 400;
+  }
+  if (!config_save_credentials(appId, secret, owner)) {
+    *out = error_body("无法加密或写入凭证，请检查数据文件夹的写入权限。");
+    return 500;
+  }
+  *out = credentials_view(false);
+  jv_setb(*out, "ok", true);
+  return 200;
 }
 
 static int cmp_updated_desc(const void *a, const void *b) {
@@ -631,12 +676,6 @@ static void json(HttpIn *req, int status, Jv *body /*consumed*/) {
   jv_free(body);
 }
 
-static Jv *error_body(const char *message) {
-  Jv *o = jv_obj();
-  jv_sets(o, "error", message);
-  return o;
-}
-
 static Event *view_event(const char *type, Jv *view) {
   Event *e = event_new(type, view);
   jv_free(view);
@@ -771,7 +810,7 @@ int console_call(const char *method, const char *p, const Jv *body, Jv **out) {
   if (str_eq(p, "/api/overview")) ANSWER(200, overview());
   if (str_eq(p, "/api/credentials")) ANSWER(200, credentials_view(false));
   if (str_eq(method, "POST") && str_eq(p, "/api/credentials/reveal")) ANSWER(200, credentials_view(true));
-  if (str_eq(method, "POST") && str_eq(p, "/api/credentials/verify")) ANSWER(200, verify_credentials());
+  if (str_eq(method, "POST") && str_eq(p, "/api/credentials/verify")) ANSWER(200, console_verify_credentials(NULL));
   if (str_eq(p, "/api/sessions")) ANSWER(200, sessions_with_stats());
   if (str_eq(p, "/api/chats")) ANSWER(200, chats_view());
   if (str_eq(p, "/api/models")) ANSWER(200, model_catalog());

@@ -169,6 +169,7 @@ export class Harness {
       QQ_BOT_ENV_PATH: envFile,
       QQ_APP_ID: 'e2e-app',
       QQ_APP_SECRET: 'e2e-secret',
+      QQ_OWNER_OPENID: OWNER,
       QQ_API_BASE: `http://127.0.0.1:${this.port}`,
       QQ_TOKEN_ENDPOINT: `http://127.0.0.1:${this.port}/token`,
       ALLOWED_USERS: GUEST,

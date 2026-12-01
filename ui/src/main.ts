@@ -13,10 +13,11 @@ import { closeHelp, initHelp, isHelpOpen, openHelp } from './help.ts';
 import type { GatewayLine, LogEntry, Overview, Session } from './types.ts';
 import { $, confirmDialog, h, load, save, toast } from './util.ts';
 import { initCaret } from './caret.ts';
-import { cut, initMotion, moveLens, setMark } from './motion.ts';
+import { cut, initMotion, lensArrive, moveLens, setMark, settleIn } from './motion.ts';
 import { initGlassLight, liquid } from './glass.ts';
 import { auroraPage, initAurora } from './aurora.ts';
 import { initTheme, syncThemePref } from './theme.ts';
+import { initIntro, isIntroOpen } from './intro.ts';
 
 const PAGES: Page[] = ['sessions', 'chats', 'clients', 'settings', 'library', 'personas'];
 
@@ -42,14 +43,14 @@ function renderHeader(): void {
   };
   const [cls, label] = states[s.state] ?? ['', s.state];
   dot.className = `dot ${cls}`;
-  text.textContent = label;
+  text.textContent = s.needsCredentials && s.state === 'stopped' ? '待配置 QQ 凭证' : label;
   if (s.state === 'online') detail.textContent = `网关 ${s.version}`;
   else if (s.state === 'error' && s.lastError) (detail.textContent = s.lastError), detail.classList.add('error');
   else if (s.state === 'stopped' && s.startError) (detail.textContent = s.startError), detail.classList.add('error');
   detail.title = detail.textContent;
   const running = s.state !== 'stopped';
   const busy = s.state === 'busy';
-  $<HTMLButtonElement>('btnStart').disabled = running || busy;
+  $<HTMLButtonElement>('btnStart').disabled = running || busy || !!s.needsCredentials;
   $<HTMLButtonElement>('btnRestart').disabled = !running || busy;
   $<HTMLButtonElement>('btnStop').disabled = !running || busy;
 }
@@ -70,21 +71,34 @@ function showPage(p: Page): void {
   const from = shown;
   shown = p;
   app.page = p;
+  const intro = isIntroOpen();
   $('app').dataset.page = p; // the light behind the glass moves with the page
-  auroraPage(p);
+  if (!intro) auroraPage(p);
   save('page', p);
   // Clicking the page already shown only refreshes it; anything else is a cut.
   if (from !== p) {
-    cut($('pages'), from ? $(`page-${from}`) : null, $(`page-${p}`), from ? PAGES.indexOf(p) - PAGES.indexOf(from) : 1);
+    cut($('pages'), from ? $(`page-${from}`) : null, $(`page-${p}`), from ? PAGES.indexOf(p) - PAGES.indexOf(from) : 1, !intro);
     for (const b of $('nav').querySelectorAll<HTMLButtonElement>('button')) {
       b.classList.toggle('active', b.dataset.page === p);
-      if (b.dataset.page === p) moveLens($('nav'), b, !from);
+      if (b.dataset.page === p) moveLens($('nav'), b, !from || intro);
     }
   }
   if (p === 'sessions') void refreshSessions();
   if (p === 'chats') void refreshChats();
   if (p === 'clients' || p === 'settings') void refreshOverview();
   emit('page');
+}
+
+// The window coming out of the intro (intro.ts): the page opens as on a first start, the bar comes
+// down from above with its lens bursting onto the tab, the log and the status bar rise from below.
+function arrive(): void {
+  const p = shown ?? 'sessions';
+  auroraPage(p);
+  cut($('pages'), null, $(`page-${p}`), 1, true);
+  settleIn(document.querySelector('.top'), -26, 60);
+  lensArrive($('nav'), 380);
+  settleIn($('gwlog'), 22, 200);
+  settleIn($('statusbar'), 14, 280);
 }
 
 function renderBadges(): void {
@@ -212,13 +226,16 @@ function main(): void {
     on(t, renderStatus);
   }
   onHost((s) => {
+    const first = !app.host;
     app.host = s;
     emit('host');
+    if (first && s.needsCredentials && app.page !== 'settings') showPage('settings');
   });
   onEvent(onLiveEvent);
 
   const saved = load('page') as Page | null;
   if (inHost) ready(); // First: the host numbers this page from here on.
+  initIntro(arrive);
   showPage(saved && PAGES.includes(saved) ? saved : 'sessions');
   renderStatus();
   if (!inHost) return;

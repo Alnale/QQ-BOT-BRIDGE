@@ -33,6 +33,7 @@ int *claude_queue_pending(const char *chatKey);
 bool gateway_bot_running(void);
 bool gateway_bot_start(char **whyNot);   // false (and why) when another gateway holds gateway.lock
 void gateway_bot_stop(void);
+void gateway_credentials_changed(void);  // reconnects a running gateway when its credentials changed
 void gateway_boot(void);                 // HTTP endpoint, timers, the connection task; once per process
 
 // MCP clients that took a chat over.

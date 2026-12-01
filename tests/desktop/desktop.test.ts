@@ -4,7 +4,7 @@
 // DevTools use a free loopback port, or QQBOT_TEST_DEVTOOLS_PORT when set.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execSync, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execSync, execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXE, Harness, MCP_TOKEN, ROOT, freePort, sleep } from '../acceptance/harness.ts';
@@ -30,9 +30,15 @@ async function desktop(args: string[], extraEnv: Record<string, string> = {}) {
 class Page {
   private ws!: WebSocket;
   private nextId = 1;
-  private waiting = new Map<number, (v: any) => void>();
+  private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  rendererCrashes = 0;
 
-  async connect(port: number, pageTitle?: string): Promise<void> {
+  private abortPending(message: string): void {
+    for (const command of this.waiting.values()) command.reject(new Error(message));
+    this.waiting.clear();
+  }
+
+  async connect(port: number, pageTitle?: string, skipIntro = true): Promise<void> {
     let target: any;
     for (let i = 0; i < 100 && !target; i++) {
       try {
@@ -45,10 +51,23 @@ class Page {
     assert.ok(target, `no WebView2 DevTools on port ${port}`);
     this.ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((r) => (this.ws.onopen = r));
+    this.ws.onclose = () => this.abortPending('WebView2 DevTools connection closed');
     this.ws.onmessage = (m) => {
       const d = JSON.parse(String(m.data));
-      if (d.id && this.waiting.has(d.id)) this.waiting.get(d.id)!(d.result ?? d), this.waiting.delete(d.id);
+      if (d.method === 'Inspector.targetCrashed') {
+        this.rendererCrashes++;
+        this.abortPending('WebView2 renderer exited');
+      }
+      const command = this.waiting.get(d.id);
+      if (command) {
+        this.waiting.delete(d.id);
+        command.resolve(d.result ?? d);
+      }
     };
+    // The window may still be on its initial about:blank document when DevTools connects.
+    if (!pageTitle) {
+      await this.untilTrue(`typeof qqbotSkipIntro === 'function'${skipIntro ? ' && (qqbotSkipIntro(), true)' : ''}`, 'console initialized');
+    }
   }
 
   async key(key: string, code: string, virtualKeyCode: number, modifiers = 0): Promise<void> {
@@ -59,15 +78,43 @@ class Page {
   }
 
   async doubleClick(selector: string): Promise<void> {
-    const point = await this.js(`(() => {
-      const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
-      return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
-    })()`);
+    let point: {x: number; y: number} | null = null;
+    // The list's opening clip animation can hide a row whose text and bounds already exist.
+    for (let i = 0; i < 50 && !point; i++) {
+      point = await this.js(`(() => {
+        const row = document.querySelector(${JSON.stringify(selector)});
+        const rect = row.getBoundingClientRect();
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+        return row.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
+      })()`);
+      if (!point) await sleep(80);
+    }
+    assert.ok(point, `could not hit ${selector} with a double click`);
     for (const clickCount of [1,2]) {
       const params = {...point, button:'left', clickCount};
       await this.send('Input.dispatchMouseEvent', {type:'mousePressed', ...params});
       await this.send('Input.dispatchMouseEvent', {type:'mouseReleased', ...params});
     }
+  }
+
+  async pointerClick(selector: string): Promise<void> {
+    const hit = `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    })()`;
+    let point: { x: number; y: number } | null = null;
+    for (let i = 0; i < 40 && !point; i++) {
+      point = await this.js(hit);
+      if (!point) await sleep(50);
+    }
+    assert.ok(point, `could not reach ${selector}`);
+    await this.send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
+    const params = { ...point, button: 'left', clickCount: 1 };
+    await this.send('Input.dispatchMouseEvent', { ...params, type: 'mousePressed' });
+    await this.send('Input.dispatchMouseEvent', { ...params, type: 'mouseReleased' });
   }
 
   async screenshot(file: string): Promise<void> {
@@ -86,8 +133,17 @@ class Page {
 
   send(method: string, params: Record<string, unknown> = {}): Promise<any> {
     const id = this.nextId++;
-    this.ws.send(JSON.stringify({ id, method, params }));
-    return new Promise((r) => this.waiting.set(id, r));
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.waiting.delete(id);
+        reject(new Error(`WebView2 DevTools did not answer ${method}`));
+      }, 8000);
+      this.waiting.set(id, {
+        resolve: (value) => { clearTimeout(timeout); resolve(value); },
+        reject: (error) => { clearTimeout(timeout); reject(error); },
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
   }
 
   async js<T = any>(expression: string): Promise<T> {
@@ -100,6 +156,15 @@ class Page {
   click = (selector: string) => this.js(`document.querySelector(${JSON.stringify(selector)}).click()`);
   clickText = (selector: string, text: string) =>
     this.js(`[...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => b.textContent.includes(${JSON.stringify(text)})).click()`);
+
+  async untilTrue(expression: string, label: string, ms = 8000): Promise<void> {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await this.js(expression)) return;
+      await sleep(50);
+    }
+    assert.fail(`timed out waiting for ${label}`);
+  }
 
   async until(selector: string, pred: (s: string) => boolean, label: string, ms = 10000): Promise<string> {
     const end = Date.now() + ms;
@@ -114,6 +179,173 @@ class Page {
 
   close = () => this.ws?.close();
 }
+
+test('the first-run intro and replay move through all three theme cards without capturing the window', { skip, timeout: 75_000 }, async () => {
+  const port = await freePort();
+  const { h } = await desktop([], { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, QQBOT_DEVTOOLS: '1' });
+  const page = new Page();
+  const next = '#intro .intro-nav button:last-child';
+  const card = (theme: string) => page.untilTrue(`(() => {
+    const active = document.querySelector('#intro .intro-card.active');
+    if (active?.dataset.themeCard !== "${theme}" || document.documentElement.dataset.theme !== "${theme}") return false;
+    const { left, width } = active.getBoundingClientRect();
+    return Math.abs(left + width / 2 - innerWidth / 2) < 2;
+  })()`, `centered ${theme} intro card`);
+  const consoleVisible = '!document.getElementById("intro") && document.querySelector("#app > .top").getClientRects().length > 0';
+  const replay = async () => {
+    await page.click('#nav [data-page=settings]');
+    await page.js('document.querySelector(".intro-replay").scrollIntoView({ block: "center", behavior: "instant" })');
+    await page.pointerClick('.intro-replay');
+  };
+  let phase = 'opening the first-run intro';
+  try {
+    await page.connect(port, undefined, false);
+    await page.send('Inspector.enable');
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await page.js(`(() => {
+      window.introSnapshots = 0;
+      if (!document.startViewTransition) return;
+      const start = document.startViewTransition.bind(document);
+      document.startViewTransition = (...args) => {
+        if (document.getElementById('intro')) window.introSnapshots++;
+        return start(...args);
+      };
+    })()`);
+    const introRounds = Number(process.env.QQBOT_TEST_INTRO_ROUNDS) || 4;
+    for (let round = 0; round < introRounds; round++) {
+      phase = `opening the intro in round ${round + 1}`;
+      if (round > 0) await replay();
+      await card('dark');
+      phase = `clicking Next from the first card in round ${round + 1}`;
+      await page.pointerClick(next);
+      await card('molten');
+      phase = `returning and advancing via keyboard in round ${round + 1}`;
+      await page.key('ArrowLeft', 'ArrowLeft', 37);
+      await card('dark');
+      await page.key('ArrowRight', 'ArrowRight', 39);
+      await card('molten');
+      phase = `finishing the intro in round ${round + 1}`;
+      await page.pointerClick(next);
+      await card('light');
+      assert.match(await page.text(next), /进入 QQ Bot/);
+      await page.pointerClick(next);
+      await page.untilTrue(consoleVisible, 'console visible after intro');
+      assert.equal(page.rendererCrashes, 0);
+    }
+    phase = 'checking reduced motion and Skip';
+    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await replay();
+    await card('dark');
+    await page.pointerClick(next);
+    await card('molten');
+    const durations = await page.js<string>('getComputedStyle(document.querySelector(".intro-card.active")).transitionDuration');
+    assert.ok(durations.split(',').every((value) => Number.parseFloat(value) < 0.001));
+    await page.pointerClick('#intro .intro-skip');
+    await page.untilTrue(consoleVisible, 'console visible after skipping');
+    assert.equal(await page.js('window.introSnapshots'), 0);
+    assert.equal(page.rendererCrashes, 0);
+    await page.untilTrue('document.getElementById("app")?.dataset.state === "online"', 'console still online');
+  } catch (error) {
+    throw new Error(`Intro failed while ${phase}`, { cause: error });
+  } finally {
+    page.close();
+    h.stop();
+  }
+});
+
+const helpRounds = Number(process.env.QQBOT_TEST_HELP_ROUNDS) || 4;
+
+test('Help reveals the destination behind a moving canvas edge in all three themes', { skip, timeout: 30_000 + helpRounds * 13_000 }, async () => {
+  const port = await freePort();
+  const { h } = await desktop([], { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, QQBOT_DEVTOOLS: '1' });
+  const page = new Page();
+  const opened = 'document.getElementById("app").classList.contains("help-open")';
+  const layers = 'document.querySelectorAll("body > .help-drop").length';
+  const settled = `document.getElementById("help-screen").hidden && !(${opened}) && !(${layers})`;
+  const partial = `(() => {
+    const canvas = document.querySelector("body > .help-drop");
+    if (!canvas) return false;
+    const ctx = canvas.getContext("2d");
+    const alpha = [[.12,.12], [.5,.5], [.5,.15], [.15,.5], [.85,.5], [.5,.85], [.88,.88]]
+      .map(([x,y]) => ctx.getImageData(Math.floor(canvas.width*x), Math.floor(canvas.height*y), 1, 1).data[3]);
+    return alpha.some(a => a < 4) && alpha.some(a => a > 245);
+  })()`;
+  let phase = 'initializing the console';
+  try {
+    await page.connect(port);
+    await page.send('Inspector.enable');
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await page.js(`(() => {
+      const sheet = document.getElementById('help-screen');
+      window.helpTestClips = 0;
+      new MutationObserver(() => {
+        if (sheet.style.clipPath) window.helpTestClips++;
+      }).observe(sheet, { attributes: true, attributeFilter: ['style'] });
+    })()`);
+    for (const theme of ['light', 'dark', 'molten']) {
+      phase = `selecting the ${theme} theme`;
+      await page.click('#nav [data-page="settings"]');
+      await page.click(`[data-pick="${theme}"]`);
+      await page.untilTrue(`document.documentElement.dataset.theme === "${theme}"`, `${theme} theme`);
+      await page.untilTrue('![...document.getAnimations()].some(a => a.effect?.pseudoElement?.startsWith("::view-transition"))', 'theme transition');
+      for (let i = 0; i < helpRounds; i++) {
+        phase = `opening help in ${theme}, round ${i + 1}`;
+        await page.click(`#nav [data-page="${i % 2 ? 'chats' : 'sessions'}"]`);
+        await page.pointerClick('#btnHelp');
+        await page.untilTrue(layers, 'animated liquid cover');
+        await page.untilTrue(`(${opened}) && (${partial})`, 'the live Help page is visible inside the expanding edge');
+        if (i % 4 === 1) {
+          await page.send('Emulation.setDeviceMetricsOverride', { width: 990, height: 660, deviceScaleFactor: 1, mobile: false });
+        }
+        await page.untilTrue(`(${opened}) && !(${layers})`, 'help page fully revealed');
+        phase = `using and closing help in ${theme}, round ${i + 1}`;
+        await page.click('#help-screen [role=tab]:last-child');
+        assert.match(await page.text('#help-panel-cli h2'), /CLI/);
+        if (i % 2) await page.key('Escape', 'Escape', 27);
+        else await page.pointerClick('#btnHelpBack');
+        await page.untilTrue(`document.getElementById("help-screen").hidden && (${partial})`, 'the live console is visible outside the shrinking edge');
+        if (i % 4 === 1) await page.send('Emulation.clearDeviceMetricsOverride');
+        await page.untilTrue(settled, 'console restored and animation removed');
+        assert.equal(page.rendererCrashes, 0);
+      }
+    }
+    phase = 'checking the animation with reduced motion';
+    assert.equal(await page.js('window.helpTestClips'), 0);
+    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await page.pointerClick('#btnHelp');
+    await page.untilTrue(opened, 'help with reduced motion');
+    assert.equal(await page.js(layers), 0);
+    await page.key('Escape', 'Escape', 27);
+    await page.untilTrue(settled, 'console with reduced motion');
+  } catch (error) {
+    throw new Error(`Failed while ${phase}`, { cause: error });
+  } finally {
+    page.close();
+    h.stop();
+  }
+});
+
+test('the main window recovers from a renderer exit without restarting the gateway', { skip, timeout: 40_000 }, async () => {
+  const port = await freePort();
+  const { h, app } = await desktop([], { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, QQBOT_DEVTOOLS: '1' });
+  const page = new Page();
+  try {
+    await page.connect(port);
+    const online = 'document.getElementById("app")?.dataset.state === "online"';
+    await page.untilTrue(online, 'online console');
+    const before = await page.js<number>('performance.timeOrigin');
+    await page.send('Inspector.enable');
+    void page.send('Page.crash').catch(() => {});
+    await h.waitFor(() => page.rendererCrashes === 1, 8000, 'renderer exit');
+    await page.untilTrue(`performance.timeOrigin > ${before} && !!document.getElementById("btnHelp")`, 'main view reloaded');
+    await page.untilTrue(online, 'recovered online console');
+    const health = await (await fetch(`http://127.0.0.1:${h.mcpPort}/health`)).json() as { pid: number };
+    assert.equal(health.pid, app.pid);
+  } finally {
+    page.close();
+    h.stop();
+  }
+});
 
 test('the desktop window drives the bot in-process', { skip, timeout: 120_000 }, async () => {
   const port = Number(process.env.QQBOT_TEST_DEVTOOLS_PORT) || await freePort();
@@ -168,7 +400,7 @@ test('the desktop window drives the bot in-process', { skip, timeout: 120_000 },
     // settings are saved to console-settings.json
     await page.click('[data-page=settings]');
     await page.js(`(() => { const i = document.querySelector('#page-settings input[type=number]'); i.value = '30'; i.dispatchEvent(new Event('input')); })()`);
-    await page.clickText('#page-settings button', '保存');
+    await page.clickText('#page-settings section:nth-child(2) button', '保存');
     await page.until('#page-settings section:nth-child(2) .msg', (s) => s.includes('已保存'), 'settings saved');
     assert.equal(h.readJson('console-settings.json').idleMinutes, 30);
 
@@ -198,6 +430,221 @@ test('the desktop window drives the bot in-process', { skip, timeout: 120_000 },
     assert.equal(fs.existsSync(path.join(h.tmp, 'gateway.lock')), false);
   } finally {
     page.close();
+    h.stop();
+  }
+});
+
+// Select a file in the desktop process's real Windows dialog, without sending global keystrokes.
+function completeFileDialog(pid: number, title: string, file: string): void {
+  const psString = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+  const script = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class FilePickerWindow {
+    private delegate bool WindowCallback(IntPtr h, IntPtr arg);
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr arg);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr h, WindowCallback callback, IntPtr arg);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr h, StringBuilder text, int length);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr h, StringBuilder text, int length);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr h, uint message, IntPtr w, string text);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
+
+    public static IntPtr Find(uint pid, string title) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr window, IntPtr arg) {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != pid) return true;
+            var text = new StringBuilder(256);
+            GetWindowText(window, text, text.Capacity);
+            if (text.ToString() != title) return true;
+            result = window;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static bool TryChoose(IntPtr dialog, string path) {
+        IntPtr edit = IntPtr.Zero;
+        EnumChildWindows(dialog, delegate(IntPtr child, IntPtr arg) {
+            int id = GetDlgCtrlID(child);
+            if (id != 1001 && id != 1148) return true;
+            var type = new StringBuilder(64);
+            GetClassName(child, type, type.Capacity);
+            if (type.ToString() != "Edit") return true;
+            edit = child;
+            return false;
+        }, IntPtr.Zero);
+        IntPtr button = GetDlgItem(dialog, 1);
+        if (edit == IntPtr.Zero || button == IntPtr.Zero) return false;
+        if (SendMessage(edit, 0x000c, IntPtr.Zero, path) == IntPtr.Zero ||
+            !PostMessage(dialog, 0x0111, new IntPtr(1), button)) throw new InvalidOperationException("Could not submit the file path");
+        return true;
+    }
+
+}
+'@
+for ($i = 0; $i -lt 80; $i++) {
+  $handle = [FilePickerWindow]::Find(${pid}, ${psString(title)})
+  if ($handle -ne [IntPtr]::Zero -and [FilePickerWindow]::TryChoose($handle, ${psString(file)})) { exit 0 }
+  Start-Sleep -Milliseconds 100
+}
+throw 'Native credential file dialog controls were not ready'
+`;
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    windowsHide: true, timeout: 15000, encoding: 'utf8',
+  });
+  if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr);
+}
+
+test('a single EXE saves, exports and imports QQ credentials across clean folders', { skip, timeout: 120_000 }, async () => {
+  const h = new Harness(EXE);
+  const folder = path.join(h.tmp, 'distribution');
+  const exe = path.join(folder, 'QQBot.exe');
+  const data = path.join(folder, 'data');
+  const tokenCache = path.join(data, 'token-cache.json');
+  const credentials = path.join(data, 'qq-credentials.dat');
+  const owner = 'PORTABLE-OWNER';
+  const firstSecret = 'portable-secret-first';
+  const secondSecret = 'portable-secret-second';
+  const appId = 'portable-app';
+  const password = 'portable test password';
+  const backup = path.join(h.tmp, '凭证.qqbot-credentials');
+  const damaged = path.join(h.tmp, '已修改.qqbot-credentials');
+  const restored = path.join(h.tmp, 'restored');
+  h.apiResponse = (call) => call.url === '/token' ? { access_token: `token-for-${call.body.clientSecret}`, expires_in: 7200 } : undefined;
+  fs.mkdirSync(folder);
+  fs.copyFileSync(EXE, exe);
+  assert.deepEqual(fs.readdirSync(folder), ['QQBot.exe']);
+  await h.start();
+  const headless = (h as any).gateway as ChildProcess;
+  const headlessExit = new Promise((r) => headless.once('exit', r));
+  headless.kill();
+  await headlessExit;
+  let child: ChildProcess | undefined;
+  let page: Page | undefined;
+  const open = async (location = folder) => {
+    h.wsMessages.length = 0;
+    const port = await freePort();
+    child = spawn(path.join(location, 'QQBot.exe'), [], { cwd: location, stdio: 'ignore', env: {
+      ...h.env, QQ_APP_ID: '', QQ_APP_SECRET: '', QQ_OWNER_OPENID: '', QQ_BOT_DATA_DIR: '',
+      QQ_BOT_ENV_PATH: '', WEBVIEW2_USER_DATA_FOLDER: path.join(location, 'data', 'webview'),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, QQBOT_DEVTOOLS: '1',
+    } });
+    page = new Page();
+    await page.connect(port);
+    return page;
+  };
+  const exit = async (p: Page) => {
+    const closed = new Promise((r) => child!.once('exit', r));
+    await p.clickText('#page-settings button', '退出');
+    await p.click('#confirmOk');
+    assert.equal(await Promise.race([closed, sleep(10000).then(() => 'still running')]), 0);
+    p.close();
+  };
+  const fill = (p: Page, id: string, value: string) => p.js(`(() => {
+    const input = document.getElementById(${JSON.stringify(id)});
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event('input'));
+  })()`);
+  const selectBackup = async (p: Page, value: string, file: string, exporting = false) => {
+    await fill(p, 'credential-transfer-password', value);
+    if (exporting) await fill(p, 'credential-transfer-repeat', value);
+    await p.click('.credential-transfer button[type=submit]');
+    try {
+      completeFileDialog(child!.pid!, exporting ? '导出 QQ Bot 凭证' : '导入 QQ Bot 凭证', file);
+    } catch (e) {
+      throw new Error(await p.text('.credential-transfer .msg'), { cause: e });
+    }
+  };
+  const api = (p: string, body?: object) => fetch(`http://127.0.0.1:${h.mcpPort}${p}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${MCP_TOKEN}`, 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  try {
+    let p = await open();
+    await p.until('header', s => s.includes('待配置 QQ 凭证'), 'first-run header');
+    await p.until('#page-settings .sheet-head', s => s.includes('待配置'), 'credential form loaded');
+    assert.equal(await p.js("document.querySelector('#app').dataset.page"), 'settings');
+    assert.equal(await p.js("document.querySelector('#qq-app-secret').type"), 'password');
+    assert.equal(fs.existsSync(path.join(folder, '.env')), false);
+    assert.equal((await api('/api/credentials/save', { appId, appSecret: firstSecret })).status, 404);
+    await fill(p, 'qq-app-id', appId);
+    await fill(p, 'qq-app-secret', firstSecret);
+    await fill(p, 'qq-owner-openid', owner);
+    await p.clickText('.credentials-form button', '验证凭证');
+    await p.until('.credentials-form .msg', s => s.includes('验证通过'), 'draft verified');
+    assert.equal(fs.existsSync(credentials), false);
+    assert.equal(fs.existsSync(tokenCache), false);
+    await p.click('.credentials-form button[type=submit]');
+    await p.until('.credentials-form .msg', s => s.includes('已保存'), 'initial credentials saved');
+    assert.equal((await h.ready()).d.token, `QQBot token-for-${firstSecret}`);
+    await p.until('header', s => s.includes('已连接 QQ'), 'first connection');
+    assert.equal(await p.js("document.querySelector('#qq-app-secret').value"), '');
+    assert.equal(fs.readFileSync(credentials).includes(firstSecret), false);
+    assert.equal((await (await api('/api/credentials/reveal', {})).json()).appSecret, undefined);
+    h.c2c('portable-ping', '/ping', { author: { user_openid: owner } });
+    await h.waitFor(() => h.sentTo(`/v2/users/${owner}`).find(c => c.body?.msg_id === 'portable-ping'), 5000, 'configured owner can use private chat');
+
+    h.wsMessages.length = 0;
+    await fill(p, 'qq-app-secret', secondSecret);
+    await p.click('.credentials-form button[type=submit]');
+    await p.until('.credentials-form .msg', s => s.includes('已保存'), 'new secret saved');
+    assert.equal((await h.ready()).d.token, `QQBot token-for-${secondSecret}`);
+    await p.until('header', s => s.includes('已连接 QQ'), 'reconnected with new secret');
+    assert.equal(fs.readFileSync(credentials).includes(secondSecret), false);
+
+    await exit(p);
+    p = await open();
+    assert.equal((await h.ready()).d.token, `QQBot token-for-${secondSecret}`);
+    await p.until('header', s => s.includes('已连接 QQ'), 'connected after reopening');
+    await p.click('[data-page=settings]');
+    await p.until('#page-settings .sheet-head', s => s.includes('本机已加密'), 'reopened credentials loaded');
+    assert.deepEqual(await p.js("['qq-app-id', 'qq-app-secret', 'qq-owner-openid'].map(id => document.getElementById(id).value)"), [appId, '', owner]);
+    await p.clickText('.credentials-form button', '导出凭证');
+    await selectBackup(p, password, backup, true);
+    await p.until('.credentials-form .msg', s => s.includes('已导出'), 'backup saved');
+    const encrypted = fs.readFileSync(backup);
+    for (const value of [appId, secondSecret, owner, password]) assert.equal(encrypted.includes(value), false);
+    encrypted[encrypted.length - 1] ^= 1;
+    fs.writeFileSync(damaged, encrypted);
+    await exit(p);
+
+    fs.mkdirSync(restored);
+    fs.copyFileSync(EXE, path.join(restored, 'QQBot.exe'));
+    const importedFile = path.join(restored, 'data', 'qq-credentials.dat');
+    p = await open(restored);
+    await p.until('#page-settings .sheet-head', s => s.includes('待配置'), 'clean installation');
+    await p.clickText('.credentials-form button', '导入凭证');
+    await selectBackup(p, 'an incorrect password', backup);
+    await p.until('.credential-transfer .msg', s => s.includes('密码错误或备份文件已损坏'), 'wrong password refused');
+    assert.equal(fs.existsSync(importedFile), false);
+    await selectBackup(p, password, damaged);
+    await p.until('.credential-transfer .msg', s => s.includes('密码错误或备份文件已损坏'), 'tampered backup refused');
+    assert.equal(fs.existsSync(importedFile), false);
+    await selectBackup(p, password, backup);
+    await p.until('.credentials-form .msg', s => s.includes('已导入'), 'backup restored');
+    assert.equal((await h.ready()).d.token, `QQBot token-for-${secondSecret}`);
+    await p.until('header', s => s.includes('已连接 QQ'), 'restored credentials connect');
+    assert.deepEqual(await p.js("['qq-app-id', 'qq-app-secret', 'qq-owner-openid'].map(id => document.getElementById(id).value)"), [appId, '', owner]);
+    assert.equal(fs.readFileSync(importedFile).includes(secondSecret), false);
+    await exit(p);
+  } finally {
+    page?.close();
+    if (child?.exitCode === null) child.kill();
     h.stop();
   }
 });

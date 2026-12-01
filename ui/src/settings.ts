@@ -1,9 +1,10 @@
 // 设置: how long resident processes stay, how many at once, starting with Windows, the data folder.
-import { api, inHost, post } from './bridge.ts';
+import { api, inHost, post, transferCredentials } from './bridge.ts';
 import { app, on, refreshOverview } from './app.ts';
 import { confirmDialog, h } from './util.ts';
 import { reduced, SPRING_SOFT } from './motion.ts';
 import { setThemePref, themePref, THEME_PREFS, type ThemePref } from './theme.ts';
+import { openIntro } from './intro.ts';
 
 // 外观: the four themes as tiles, each with a little picture of itself.
 const THEME_TEXT: Record<ThemePref, [string, string]> = {
@@ -51,22 +52,55 @@ let updatePoll = 0;
 let updateRequest = 0;
 
 interface Credentials {
-  appId?: string;
-  hasAppSecret?: boolean;
-  appSecretMasked?: string;
-  appSecret?: string;
-  envPath?: string;
+  appId: string;
+  ownerOpenid: string;
+  hasAppSecret: boolean;
+  savedLocally: boolean;
+  unreadable: boolean;
 }
 
-const credAppId = h('span', { class: 'path' });
-const credSecret = h('span', { class: 'path' });
-const credNote = h('p', { class: 'note' });
-const credMsg = h('span', { class: 'msg' });
-const btnReveal = h('button', { disabled: true, onclick: () => toggleSecret() }, '显示');
-const btnVerify = h('button', { onclick: () => verifyCredentials() }, '验证凭证');
-let secretShown = false;
+const credAppId = h('input', { id: 'qq-app-id', type: 'text', placeholder: 'QQ 开放平台的 AppID', maxlength: 256, spellcheck: 'false', disabled: true });
+const credSecret = h('input', { id: 'qq-app-secret', type: 'password', placeholder: 'QQ 开放平台的 AppSecret', maxlength: 512, spellcheck: 'false', disabled: true });
+const credOwner = h('input', { id: 'qq-owner-openid', type: 'text', placeholder: '可稍后填写', maxlength: 256, spellcheck: 'false', disabled: true, 'aria-describedby': 'qq-owner-help' });
+const credSource = h('span', { class: 'note' });
+const credMsg = h('p', { class: 'msg', role: 'status' });
+const btnCopy = h('button', { type: 'button', disabled: true, onclick: () => copyAppId() }, '复制');
+const btnReveal = h('button', { type: 'button', disabled: true, 'aria-controls': credSecret.id, 'aria-pressed': 'false', onclick: () => showSecret(credSecret.type === 'password') }, '显示');
+const btnVerify = h('button', { type: 'button', disabled: true, onclick: () => submitCredentials('verify') }, '验证凭证');
+const btnSaveCredentials = h('button', { type: 'submit', class: 'primary', disabled: true }, '保存并连接');
+const btnExport = h('button', { type: 'button', disabled: true, onclick: () => openTransfer('export') }, '导出凭证');
+const btnImport = h('button', { type: 'button', disabled: true, onclick: () => openTransfer('import') }, '导入凭证');
+let credentials: Credentials | undefined;
+let credentialsLoading = false;
+let credentialsBusy = false;
+
+type Transfer = 'export' | 'import';
+type CredentialReply = Credentials & { ok?: boolean; error?: string; connectError?: string; cancelled?: boolean };
+let transfer: Transfer = 'export';
+const transferTitle = h('h2', { id: 'credential-transfer-title' });
+const transferHint = h('p', { class: 'note', id: 'credential-transfer-hint' });
+const transferPassword = h('input', { type: 'password', id: 'credential-transfer-password', maxlength: 128, required: true, autocomplete: 'off' });
+const transferRepeat = h('input', { type: 'password', id: 'credential-transfer-repeat', maxlength: 128, autocomplete: 'off' });
+const transferRepeatField = h('label', null, '确认备份密码', transferRepeat);
+const transferStatus = h('p', { class: 'msg', role: 'status' });
+const transferCancel = h('button', { type: 'button', onclick: () => transferDialog.close() }, '取消');
+const transferSubmit = h('button', { class: 'primary', type: 'submit' });
+const transferDialog = h('dialog', {
+  class: 'credential-transfer',
+  'aria-labelledby': transferTitle.id,
+  'aria-describedby': transferHint.id,
+  oncancel: (e: Event) => { if (credentialsBusy) e.preventDefault(); },
+  onclose: () => { transferPassword.value = transferRepeat.value = ''; },
+},
+h('form', { autocomplete: 'off', onsubmit: (e: SubmitEvent) => { e.preventDefault(); void submitTransfer(); } },
+  transferTitle, transferHint,
+  h('label', null, '备份密码', transferPassword),
+  transferRepeatField, transferStatus,
+  h('div', { class: 'dialog-buttons' }, transferCancel, transferSubmit),
+));
 
 export function initSettings(root: HTMLElement): void {
+  if (inHost) document.body.append(transferDialog);
   root.append(
     h('div', { class: 'page-head' }, h('h1', null, '设置')),
     h(
@@ -78,12 +112,17 @@ export function initSettings(root: HTMLElement): void {
         h(
           'section',
           null,
-          h('h2', null, 'APPID 接入凭证'),
-          h('div', { class: 'field' }, h('label', null, 'AppID'), credAppId, h('button', { onclick: () => copyAppId() }, '复制')),
-          h('div', { class: 'field' }, h('label', null, 'AppSecret'), credSecret, btnReveal),
-          h('div', { class: 'row-buttons' }, btnVerify, credMsg),
-          h('p', { class: 'note foot' }, '用于服务接入鉴权，请妥善保管。验证会用 AppID 与 AppSecret 向 QQ 换一次 access_token，不修改任何配置。'),
-          credNote,
+          h('div', { class: 'sheet-head' }, h('h2', null, 'QQ 机器人接入'), credSource),
+          h(
+            'form',
+            { class: 'credentials-form', autocomplete: 'off', onsubmit: (e: SubmitEvent) => { e.preventDefault(); void submitCredentials('save'); } },
+            h('div', { class: 'field' }, h('label', { for: credAppId.id }, 'AppID'), credAppId, btnCopy),
+            h('div', { class: 'field' }, h('label', { for: credSecret.id }, 'AppSecret'), credSecret, btnReveal),
+            h('div', { class: 'field' }, h('label', { for: credOwner.id }, '主人 OpenID'), credOwner),
+            h('p', { id: 'qq-owner-help', class: 'note' }, '主人 OpenID 用于私聊和管理权限。可先接入，再给机器人发一条私聊消息，到网关日志查看该账号的 OpenID。'),
+            h('div', { class: 'row-buttons' }, btnSaveCredentials, btnVerify, inHost && btnExport, inHost && btnImport),
+            credMsg,
+          ),
         ),
         h(
           'section',
@@ -127,13 +166,17 @@ export function initSettings(root: HTMLElement): void {
           ),
           dataPath,
         ),
-        // last in the page so the sheets above keep their order; the grid shows it first
         h(
           'section',
           { class: 'look' },
           h('h2', null, '外观'),
           h('div', { class: 'theme-picks', role: 'radiogroup', 'aria-label': '主题' }, ...themeTiles),
-          h('p', { class: 'note foot' }, '主题只改变这台电脑上的窗口外观，会话上下文窗口也跟着变。'),
+          h(
+            'p',
+            { class: 'note foot' },
+            '主题只改变这台电脑上的窗口外观，会话上下文窗口也跟着变。',
+            h('button', { class: 'ghost small intro-replay', type: 'button', onclick: () => openIntro() }, '重看开场引导'),
+          ),
         ),
       ),
     ),
@@ -145,16 +188,25 @@ export function initSettings(root: HTMLElement): void {
   on('overview', fill);
   on('page', () => {
     clearTimeout(updatePoll);
-    if (app.page === 'settings' && inHost) void updateAction();
+    if (app.page === 'settings' && inHost) {
+      void updateAction();
+      if (app.host && !credentials) void loadCredentials();
+    } else {
+      showSecret(false);
+    }
   });
   on('host', () => {
     showThemePick();
     autostart.checked = !!app.host?.autostart;
     dataPath.textContent = app.host?.dataDir ? `数据文件夹：${app.host.dataDir}` : '';
+    if (!credentials) void loadCredentials();
+  });
+  for (const input of [credAppId, credSecret, credOwner]) input.addEventListener('input', () => {
+    credMsg.textContent = '';
+    syncCredentialForm();
   });
   showThemePick();
   fill();
-  void loadCredentials();
 }
 
 async function updateAction(body?: { action: string; automatic?: boolean }): Promise<void> {
@@ -187,57 +239,129 @@ async function updateAction(body?: { action: string; automatic?: boolean }): Pro
 }
 
 async function loadCredentials(): Promise<void> {
+  if (credentialsLoading) return;
+  credentialsLoading = true;
   const r = await api<Credentials>('/api/credentials');
-  const c = r.body;
-  if (!c) return;
-  credAppId.textContent = c.appId ? c.appId : '未填写';
-  credSecret.textContent = c.hasAppSecret ? (secretShown ? credSecret.textContent : c.appSecretMasked || '••••••••') : '未填写';
-  credNote.textContent = c.envPath ? `配置文件：${c.envPath}（修改后需重启 QQ Bot）` : '';
-  btnReveal.disabled = !c.hasAppSecret;
+  credentialsLoading = false;
+  if (r.status === 200 && r.body) fillCredentials(r.body);
+  else credentialStatus('无法读取接入设置，请重新打开设置页。', 'bad');
 }
 
-async function toggleSecret(): Promise<void> {
-  if (secretShown) {
-    secretShown = false;
-    btnReveal.textContent = '显示';
-    await loadCredentials();
+function fillCredentials(c: Credentials): void {
+  credentials = c;
+  credAppId.value = c.appId;
+  credOwner.value = c.ownerOpenid ?? '';
+  credSecret.value = '';
+  showSecret(false);
+  credSource.textContent = c.unreadable ? '需重新填写' : c.savedLocally ? '本机已加密' : c.appId && c.hasAppSecret ? '外部配置' : '待配置';
+  if (c.unreadable) credentialStatus('无法读取本机凭证，请重新填写并保存。', 'bad');
+  syncCredentialForm();
+}
+
+function showSecret(shown: boolean): void {
+  credSecret.type = shown ? 'text' : 'password';
+  btnReveal.textContent = shown ? '隐藏' : '显示';
+  btnReveal.setAttribute('aria-pressed', String(shown));
+}
+
+function syncCredentialForm(): void {
+  const appId = credAppId.value.trim();
+  const keepSecret = credentials?.hasAppSecret && appId === credentials.appId;
+  credSecret.placeholder = keepSecret ? '已设置，留空保留当前密钥' : 'QQ 开放平台的 AppSecret';
+  const disabled = !credentials || credentialsBusy;
+  credAppId.disabled = credOwner.disabled = credSecret.disabled = disabled;
+  btnCopy.disabled = disabled || !appId;
+  btnReveal.disabled = disabled || !credSecret.value;
+  btnVerify.disabled = btnSaveCredentials.disabled = disabled || !appId || !(keepSecret || credSecret.value.trim());
+  btnExport.disabled = disabled || !credentials?.appId || !credentials.hasAppSecret;
+  btnImport.disabled = disabled;
+}
+
+function credentialStatus(message: string, kind?: 'ok' | 'bad'): void {
+  credMsg.textContent = message;
+  credMsg.className = kind ? `msg ${kind}` : 'msg';
+}
+
+async function submitCredentials(action: 'save' | 'verify'): Promise<void> {
+  if ((action === 'save' ? btnSaveCredentials : btnVerify).disabled) return;
+  credentialsBusy = true;
+  showSecret(false);
+  syncCredentialForm();
+  credentialStatus(action === 'save' ? '正在保存…' : '正在向 QQ 验证…');
+  const r = await api<CredentialReply>(`/api/credentials/${action}`, {
+    appId: credAppId.value.trim(),
+    appSecret: credSecret.value.trim(),
+    ownerOpenid: credOwner.value.trim(),
+  });
+  credentialsBusy = false;
+  syncCredentialForm();
+  if (!r.body?.ok) {
+    credentialStatus(r.body?.error ?? '操作失败，请重试。', 'bad');
+  } else if (action === 'verify') {
+    credentialStatus('QQ 凭证验证通过。', 'ok');
+  } else {
+    fillCredentials(r.body);
+    if (r.body.connectError) credentialStatus(`凭证已保存。启动失败（${r.body.connectError}）`, 'bad');
+    else credentialStatus('凭证已保存。连接状态见窗口顶部。', 'ok');
+  }
+}
+
+function openTransfer(action: Transfer): void {
+  transfer = action;
+  const exporting = action === 'export';
+  transferTitle.textContent = exporting ? '导出已保存的凭证' : '导入凭证备份';
+  transferHint.textContent = exporting
+    ? '设置至少 12 个字符的密码，导入时需要输入同一个密码。'
+    : '输入导出时设置的密码并选择备份文件。导入成功后会替换本机凭证并尝试连接。';
+  transferRepeatField.hidden = !exporting;
+  transferRepeat.required = exporting;
+  transferRepeat.value = transferPassword.value = transferStatus.textContent = '';
+  transferSubmit.textContent = exporting ? '选择保存位置' : '选择备份文件';
+  transferDialog.showModal();
+  transferPassword.focus();
+}
+
+async function submitTransfer(): Promise<void> {
+  if (credentialsBusy) return;
+  const exporting = transfer === 'export';
+  const password = transferPassword.value;
+  const error = [...password].length < 12 ? '备份密码至少需要 12 个字符。'
+    : exporting && password !== transferRepeat.value ? '两次输入的密码不一致。' : '';
+  if (error) {
+    transferStatus.className = 'msg bad';
+    transferStatus.textContent = error;
     return;
   }
-  const r = await api<Credentials>('/api/credentials/reveal', {});
-  if (r.body && r.body.appSecret !== undefined) {
-    credSecret.textContent = r.body.appSecret ? r.body.appSecret : '未填写';
-    secretShown = true;
-    btnReveal.textContent = '隐藏';
-  }
-}
-
-async function verifyCredentials(): Promise<void> {
-  btnVerify.disabled = true;
-  credMsg.textContent = '验证中…';
-  credMsg.className = 'msg';
-  const r = await api<{ ok: boolean; appId?: string; error?: string }>('/api/credentials/verify', {});
-  btnVerify.disabled = false;
-  if (r.body?.ok) {
-    credMsg.textContent = `验证通过（AppID ${r.body.appId ?? ''}）`;
-    credMsg.className = 'msg ok';
+  credentialsBusy = true;
+  showSecret(false);
+  syncCredentialForm();
+  transferPassword.disabled = transferRepeat.disabled = transferSubmit.disabled = transferCancel.disabled = true;
+  transferStatus.className = 'msg';
+  transferStatus.textContent = exporting ? '等待保存加密备份…' : '等待读取加密备份…';
+  const r = await transferCredentials<CredentialReply>(transfer, password);
+  credentialsBusy = false;
+  transferPassword.disabled = transferRepeat.disabled = transferSubmit.disabled = transferCancel.disabled = false;
+  syncCredentialForm();
+  if (r.body?.cancelled) {
+    transferStatus.textContent = '';
+  } else if (!r.body?.ok) {
+    transferStatus.className = 'msg bad';
+    transferStatus.textContent = r.body?.error ?? '操作失败，请重试。';
   } else {
-    credMsg.textContent = r.body?.error ? `验证失败：${r.body.error}` : '验证失败';
-    credMsg.className = 'msg bad';
+    transferDialog.close();
+    if (exporting) {
+      credentialStatus('已导出加密凭证备份。', 'ok');
+    } else {
+      fillCredentials(r.body);
+      if (r.body.connectError) credentialStatus(`凭证已导入。启动失败（${r.body.connectError}）`, 'bad');
+      else credentialStatus('凭证已导入。连接状态见窗口顶部。', 'ok');
+    }
   }
 }
 
 function copyAppId(): void {
-  const text = credAppId.textContent ?? '';
-  if (!text || text === '未填写') return;
-  const pending = navigator.clipboard?.writeText(text);
-  if (!pending) return;
-  pending.then(
-    () => {
-      credMsg.textContent = '已复制 AppID';
-      credMsg.className = 'msg ok';
-    },
-    () => {},
-  );
+  post({ kind: 'copy', text: credAppId.value.trim() });
+  credentialStatus('已复制 AppID。', 'ok');
 }
 
 // Fills the fields from the gateway, except while they hold unsaved changes.

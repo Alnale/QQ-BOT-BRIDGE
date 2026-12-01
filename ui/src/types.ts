@@ -1,6 +1,6 @@
 // What the host and the management API send (native\src\host.c, console.c, sessions.c).
 
-export type BotState = 'online' | 'connecting' | 'error' | 'stopped' | 'busy';
+export type BotState = 'online' | 'listening' | 'connecting' | 'error' | 'stopped' | 'busy';
 
 // {type:"host"} messages: the bot's state, for the header and the tray.
 export interface HostState {
@@ -11,6 +11,7 @@ export interface HostState {
   startError: string; // why the last start failed (another gateway runs, ...)
   version: string;
   dataDir: string;
+  needsCredentials?: boolean;
   autostart?: boolean;
   theme?: string; // the theme preference kept by the host (theme.ts)
 }

@@ -97,13 +97,18 @@ static HANDLE open_w(const char *path, DWORD access, DWORD share, DWORD disp) {
   return h;
 }
 
-char *file_read(const char *path, size_t *len) {
+char *file_read_limited(const char *path, size_t *len, size_t limit) {
   HANDLE h = open_w(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING);
   if (h == INVALID_HANDLE_VALUE) return NULL;
   LARGE_INTEGER size;
-  if (!GetFileSizeEx(h, &size) || size.QuadPart > 512LL * 1024 * 1024) {
+  if (!GetFileSizeEx(h, &size)) {
     CloseHandle(h);
     SetLastError(ERROR_READ_FAULT);
+    return NULL;
+  }
+  if (size.QuadPart < 0 || (uint64_t)size.QuadPart > limit) {
+    CloseHandle(h);
+    SetLastError(ERROR_FILE_TOO_LARGE);
     return NULL;
   }
   char *buf = xmalloc((size_t)size.QuadPart + 1);
@@ -119,6 +124,10 @@ char *file_read(const char *path, size_t *len) {
   buf[total] = 0;
   if (len) *len = total;
   return buf;
+}
+
+char *file_read(const char *path, size_t *len) {
+  return file_read_limited(path, len, 512u * 1024 * 1024);
 }
 
 static bool write_handle(HANDLE h, const void *data, size_t n) {

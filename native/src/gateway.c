@@ -54,6 +54,7 @@ typedef struct Shard {
 static Shard *g_shards;
 static uint64_t g_epoch;
 static char *g_activeConfigKey;
+static bool g_reconnecting;
 static int g_refusedIntents, g_hookPort;
 static bool g_running, g_webhookMode, g_webhookAuthenticated;
 static RtSignal g_change;
@@ -446,7 +447,7 @@ static void handle_incoming(void *arg) {
       goto done;
     }
   } else if (!strlist_has(&cfg->allowedUsers, senderId)) {
-    // Private chats are allowlisted: owner (hard-coded) plus guests from ALLOWED_USERS.
+    // Private chats are allowlisted: the configured owner plus guests from ALLOWED_USERS.
     log_info(tfmt("Blocked unauthorized %s sender %s", type, senderId), NULL);
     goto done;
   }
@@ -1223,12 +1224,13 @@ static void event_task(void *p) {
     jv_setb(ex, "auto", jv_getb(d, "auto_approved"));
     log_info(tfmt("Join request in %s", jv_gets(d, "group_openid", "undefined")), ex);
     jv_free(ex);
-    if (!jv_getb(d, "auto_approved")) {
+    const Config *cfg = config_load();
+    if (*cfg->ownerOpenid && !jv_getb(d, "auto_approved")) {
       const char *risk = jv_gets(d, "risk_tips", NULL);
       char *text = tfmt("群 %s 有入群申请：%s%s%s\n申请 ID：%s，成员：%s\n要处理的话，在那个群里 @我 说\"同意/拒绝他的入群申请\"即可。",
                         tslice(jv_gets(d, "group_openid", ""), 8), who, extra, risk && *risk ? tfmt("，风险提示：%s", risk) : "",
                         jv_gets(d, "join_request_id", "undefined"), jv_gets(d, "member_openid", "undefined"));
-      SendOpts o = {.chatKey = "c2c:" OWNER_OPENID, .noRecordHistory = true, .notAnswer = true, .content = text};
+      SendOpts o = {.chatKey = tfmt("c2c:%s", cfg->ownerOpenid), .cfg = cfg, .noRecordHistory = true, .notAnswer = true, .content = text};
       QErr e = {0};
       Jv *r = qq_send(&o, &e);
       if (!r) log_error("Join request notice failed", e.message);
@@ -1647,7 +1649,7 @@ static void end_connections(void) {
 }
 
 static char *connection_key(const Config *cfg) {
-  return tfmt("%s:%s:%s",cfg->appId,cfg->appSecret,cfg->apiBase);
+  return tfmt("%s:%s:%s:%s", cfg->appId, cfg->appSecret, cfg->apiBase, cfg->credentialVersion ? cfg->credentialVersion : "");
 }
 
 static void begin_connections(void) {
@@ -1669,13 +1671,20 @@ static void free_idle_slots(Slot **list) {
   }
 }
 
+void gateway_credentials_changed(void) {
+  if (!g_running || g_reconnecting || !g_activeConfigKey || str_eq(connection_key(config_load()), g_activeConfigKey)) return;
+  g_reconnecting = true;
+  uint64_t next = g_epoch + 1;
+  g_webhookAuthenticated = false;
+  end_connections();
+  if (active(next)) begin_connections();
+  g_reconnecting = false;
+}
+
 static void config_watch(void *unused) {
   free_idle_slots(&g_geminiQ);
   free_idle_slots(&g_claudeQ);
-  if (!g_running || !g_activeConfigKey || str_eq(connection_key(config_load()),g_activeConfigKey)) return;
-  uint64_t next = g_epoch + 1;
-  end_connections();
-  if (active(next)) begin_connections();
+  gateway_credentials_changed();
 }
 
 static void schedule_tick(void *unused) {

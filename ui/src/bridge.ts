@@ -49,18 +49,33 @@ export function post(msg: Record<string, unknown>): void {
   webview?.postMessage(msg);
 }
 
-function request<T>(msg: Record<string, unknown>): Promise<Reply<T>> {
+function request<T>(msg: Record<string, unknown>, timeoutMs?: number): Promise<Reply<T>> {
   if (!webview) return Promise.resolve({ status: 0, body: null as T });
   const id = nextId++;
   return new Promise((resolve) => {
-    pending.set(id, resolve as (r: Reply<unknown>) => void);
+    const timer = timeoutMs === undefined ? 0 : window.setTimeout(() => {
+      pending.delete(id);
+      resolve({ status: 0, body: null as T });
+    }, timeoutMs);
+    pending.set(id, (r) => {
+      clearTimeout(timer);
+      resolve(r as Reply<T>);
+    });
     webview.postMessage({ ...msg, id });
   });
+}
+
+export function captureHelpPreview(): Promise<Reply<string | null>> {
+  return request({ kind: 'help-capture' }, 650);
 }
 
 // The management API (/api/...), same paths and answers as over HTTP. A body makes it a POST.
 export function api<T>(path: string, body?: unknown): Promise<Reply<T>> {
   return request<T>({ kind: 'api', method: body === undefined ? 'GET' : 'POST', path, body });
+}
+
+export function transferCredentials<T>(action: 'export' | 'import', password: string): Promise<Reply<T>> {
+  return request<T>({ kind: 'credentials-transfer', action, password });
 }
 
 export function botAction(action: 'start' | 'stop' | 'restart'): Promise<Reply<{ ok: boolean; error?: string }>> {
