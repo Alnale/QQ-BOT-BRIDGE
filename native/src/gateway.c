@@ -932,14 +932,14 @@ static void handle_incoming(void *arg) {
     state_commit(s);
   }
 
-  // /画图 is retired (policy): whichever model the chat uses, the request never reaches it.
-  if (is_retired_command(trimmed)) {
-    SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .senderName = c.voiceName, .content = RETIRED_COMMAND_NOTICE, .cfg = cfg};
+  // /画图 needs Gemini: in Claude mode the gateway answers and Claude never receives it.
+  if (c.claudeActive && is_gemini_only_command(trimmed)) {
+    SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .senderName = c.voiceName, .content = GEMINI_ONLY_NOTICE, .cfg = cfg};
     qq_say(&o);
     goto cleanup;
   }
 
-  // Task commands (/总结 /翻译 /搜索 /表情 /提醒) become a request for the active model.
+  // Task commands (/总结 /翻译 /搜索 /画图 /表情 /提醒) become a request for the active model.
   {
     PromptCommand task = expand_prompt_command(trimmed, quotedMessage != NULL, isGroup);
     if (task.usage) {

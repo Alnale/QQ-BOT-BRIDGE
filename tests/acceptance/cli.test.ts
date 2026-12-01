@@ -110,8 +110,8 @@ test('connection diagnostics, menu preview, partial apply, retry and scoped remo
     assert.equal(menu.items.length, 7); // Gemini, Claude, 推理等级 and four commands
     for (const request of calls.filter(c => c.method === 'POST')) {
       const items = request.body.panel.items;
-      assert.equal(items.length, 9); // /画图 was retired from both panels
-      assert.ok(!items.some((item: any) => JSON.stringify(item).includes('画图')));
+      assert.equal(items.length, 10);
+      assert.ok(items.some((item: any) => item.name === '/画图'));
       assert.equal(items[0].only_admin, request.body.scope === 'group' ? false : undefined);
       if (request.body.scope === 'group') assert.equal(items.at(-1).only_admin, true);
     }

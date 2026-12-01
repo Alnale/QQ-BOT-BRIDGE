@@ -214,12 +214,12 @@ test('a task command reaches the model as a full request', async () => {
   assert.ok(inbox);
 });
 
-test('/画图 is retired: the gateway answers and Claude is not run', async () => {
+test('/画图 is Gemini only: in Claude mode the gateway answers and Claude is not run', async () => {
   c2c('m-to-claude', '/model claude');
   await h.waitFor(() => chatModel() === 'claude-code-opus-high', 8000, 'claude mode');
   c2c('m-draw', '/画图 一只橘猫');
   const reply = await h.waitFor(() => ownerReplies('m-draw')[0], 8000, 'drawing notice');
-  assert.match(textOf(reply), /画图功能已停用/);
+  assert.match(textOf(reply), /画图只在 Gemini 模型下能用/);
   assert.equal(reply.body.keyboard, undefined);
   c2c('m-back2', '/model default');
   await h.waitFor(() => chatModel() === null, 8000, 'back to default');

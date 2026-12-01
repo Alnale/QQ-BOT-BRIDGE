@@ -5,7 +5,7 @@
 const PanelCommand GROUP_COMMANDS[] = {
     {"/帮助", "查看机器人能做什么、怎么用", false}, {"/总结", "总结群里最近的聊天要点", false},
     {"/翻译", "翻译引用的消息或后面的文字", false}, {"/搜索", "联网搜索并整理要点和来源", false},
-    {"/表情", "根据聊天气氛发一张应景表情包", false},
+    {"/画图", "按描述画图，仅限 Gemini 模型", false}, {"/表情", "根据聊天气氛发一张应景表情包", false},
     {"/提醒", "定时提醒，例：10分钟后 开会", true},   {"/模型", "查看或切换 AI 模型和推理等级", true},
     {"/新对话", "归档上下文，开启新对话", true},       {"/停止", "停止机器人正在做的事", true},
 };
@@ -14,7 +14,7 @@ const PanelCommand C2C_COMMANDS[] = {
     {"/推理", "切换推理等级，默认 high", false},       {"/新对话", "归档上下文，开启新对话", false},
     {"/停止", "停止机器人正在做的事", false},           {"/撤回", "撤回机器人刚发的上一条消息", false},
     {"/提醒", "定时提醒，例：10分钟后 开会", false},   {"/翻译", "翻译引用的消息或后面的文字", false},
-    {"/搜索", "联网搜索并整理要点和来源", false},
+    {"/搜索", "联网搜索并整理要点和来源", false},       {"/画图", "按描述画图，仅限 Gemini 模型", false},
 };
 const size_t N_GROUP_COMMANDS = sizeof GROUP_COMMANDS / sizeof *GROUP_COMMANDS;
 const size_t N_C2C_COMMANDS = sizeof C2C_COMMANDS / sizeof *C2C_COMMANDS;
@@ -56,15 +56,15 @@ char *expand_command_alias(const char *text) {
 
 bool is_help_command(const char *text) { return _stricmp(ttrim(text), "/help") == 0; }
 
-// Retired for policy reasons: typed by hand it gets a short notice and never reaches a model.
-bool is_retired_command(const char *text) {
+// Drawing needs Gemini (Antigravity's generate_image); Claude cannot draw.
+bool is_gemini_only_command(const char *text) {
   static const char *const w[] = {"/画图", NULL};
   return starts_with_command(text, w);
 }
 
 PromptCommand expand_prompt_command(const char *text, bool hasQuote, bool isGroup) {
   char *t = ttrim(text);
-  static const char *const cmds[] = {"/总结", "/翻译", "/搜索", "/表情", "/提醒"};
+  static const char *const cmds[] = {"/总结", "/翻译", "/搜索", "/画图", "/表情", "/提醒"};
   const char *cmd = NULL;
   for (size_t i = 0; i < sizeof cmds / sizeof *cmds && !cmd; i++) {
     size_t n = strlen(cmds[i]);
@@ -89,6 +89,9 @@ PromptCommand expand_prompt_command(const char *text, bool hasQuote, bool isGrou
   } else if (str_eq(cmd, "/搜索")) {
     if (!*extra) r.usage = tdup("用法：/搜索 要查的内容，例如：/搜索 明天北京天气");
     else r.prompt = tfmt("联网搜索：%s\n给出 3 到 5 条要点，信息要新，标注日期。来源链接放最后；群里直接发网址可能被拦，必要时用图文卡片发链接。", extra);
+  } else if (str_eq(cmd, "/画图")) {
+    if (!*extra) r.usage = tdup("用法：/画图 画面描述，例如：/画图 一只戴墨镜的橘猫在海边");
+    else r.prompt = tfmt("根据这个描述生成一张图片，并作为图片发到当前聊天：%s\n发出后用一句话说明画了什么。如果你没有可用的生成图片工具，直接说明，不要假装画好了。", extra);
   } else if (str_eq(cmd, "/表情")) {
     r.prompt = tfmt("从表情包库里挑一张最符合%s的表情包，作为图片发到当前聊天，最多再配一句很短的话。", *extra ? tfmt("「%s」", extra) : "最近聊天气氛");
   } else if (str_eq(cmd, "/提醒")) {
@@ -117,7 +120,7 @@ Button *help_buttons(bool isGroup, size_t *count) {
   for (size_t i = 0; i < n; i++) {
     const char *c = list[i].command;
     if (str_eq(c, "/帮助")) continue;
-    bool needsArg = str_eq(c, "/翻译") || str_eq(c, "/搜索") || str_eq(c, "/提醒");
+    bool needsArg = str_eq(c, "/翻译") || str_eq(c, "/搜索") || str_eq(c, "/画图") || str_eq(c, "/提醒");
     out[k++] = (Button){.label = c + 1, .command = needsArg ? tfmt("%s ", c) : c, .noEnter = needsArg};
   }
   *count = k;

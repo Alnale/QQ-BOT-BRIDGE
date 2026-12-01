@@ -356,7 +356,7 @@ bot.example.com {
 - `/总结`、`/表情`、`/状态` 没放进面板，但直接打字也能用。
 - 两个面板都由 `.\QQBot.exe setup-menu` 管理，私聊用 `C2C_COMMANDS`，群聊用 `GROUP_COMMANDS`。用 `.\QQBot.exe setup-menu --apply` 重建，用 `--remove` 删除。
 
-- 画图已停用（政策原因）：`/画图` 不在指令面板和 `/帮助` 里；手动输入时网关直接回复"画图功能已停用"，不会转给任何模型。
+- 画图只给 Gemini 用：`/画图` 在 Gemini 模式下转给哈基米（Antigravity 的 generate_image）；Claude 模式下网关直接提示切到 Gemini，Claude 启动时也用 `--disallowedTools mcp__blender__generate_image` 禁掉 Blender 里的画图工具。
 
 ## Gemini 与 Claude 功能对齐（第二轮）
 
