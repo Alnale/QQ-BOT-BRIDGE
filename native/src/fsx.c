@@ -198,17 +198,16 @@ Jv *json_read_for_update(const char *path, JvType type, bool *missing) {
   return NULL;
 }
 
-bool json_write_atomic(const char *path, const Jv *v) {
+static bool write_atomic(const char *path, const void *data, size_t n, const char *error) {
   char *dir = path_dirname(path);
   mkdirs(dir);
   free(dir);
-  char *payload = jv_stringify(v, 2);
   char *rnd = random_hex(4);
   char *tmp = xasprintf("%s.tmp.%lu.%s", path, GetCurrentProcessId(), rnd);
   HANDLE file = open_w(tmp, GENERIC_WRITE, 0, CREATE_NEW);
   bool ready = file != INVALID_HANDLE_VALUE;
   if (ready) {
-    ready = write_handle(file, payload, strlen(payload)) && FlushFileBuffers(file);
+    ready = write_handle(file, data, n) && FlushFileBuffers(file);
     CloseHandle(file);
   }
   wchar_t *wt = u8_to_w(tmp), *wp = u8_to_w(path);
@@ -220,14 +219,24 @@ bool json_write_atomic(const char *path, const Jv *v) {
   }
   if (!done) {
     DeleteFileW(wt);
-    log_line("ERROR", "Could not save JSON", path);
+    log_line("ERROR", error, path);
   }
   free(wt);
   free(wp);
   free(tmp);
   free(rnd);
-  free(payload);
   return done;
+}
+
+bool file_write_atomic(const char *path, const void *data, size_t n) {
+  return write_atomic(path, data, n, "Could not replace file");
+}
+
+bool json_write_atomic(const char *path, const Jv *v) {
+  char *payload = jv_stringify(v, 2);
+  bool ok = write_atomic(path, payload, strlen(payload), "Could not save JSON");
+  free(payload);
+  return ok;
 }
 
 extern int rt_file_locks_held;

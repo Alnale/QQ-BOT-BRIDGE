@@ -1,6 +1,4 @@
-// Persona cards: the text handed to Claude as its system prompt. One card is active; the gateway
-// mirrors it into claude-system-prompt.md, so a restart of the resident processes is needed to apply.
-// Laid out like the media library, text only.
+// Persona cards and active selection are scoped to the consumer.
 import { app, on } from './app.ts';
 import { api, inHost, onEvent, post } from './bridge.ts';
 import { confirmDialog, fmtWhen, h, toast } from './util.ts';
@@ -11,11 +9,18 @@ type Item = Row & { text: string; restartRequired?: boolean };
 type Listing = { items: Row[]; active: string };
 type Fields = { id?: string; name?: string; text?: string; if_revision?: number; query?: string };
 
-const personas = <T>(action: string, fields: Fields) => api<T & { error?: string; restartRequired?: boolean }>('/api/personas', { action, ...fields });
+const targets = {
+  claude: { label: 'Claude', effect: '新启动的 Claude 会话会载入这套人设。已运行的 Claude 常驻进程需要重启。' },
+  gemini: { label: 'Gemini', effect: '从下一条 Gemini QQ 消息生效。已连接的 Gemini MCP 客户端重新连接后会收到新指引。' },
+  'third-party': { label: '第三方', effect: '通过 QQ Bot MCP 发送给第三方客户端。重新连接可取到最新指引。' },
+} as const;
+type Target = keyof typeof targets;
+const personas = <T>(target: Target, action: string, fields: Fields) => api<T & { error?: string; restartRequired?: boolean }>('/api/personas', { target, action, ...fields });
 const revision = (item: Row) => item.revision ?? 0;
-const meta = (item: Row) => `第 ${revision(item)} 版 · ${fmtWhen(item.updated_at)}`;
+const meta = (item: Row, ...extra: string[]) => [`第 ${revision(item)} 版`, fmtWhen(item.updated_at), ...extra].map((part) => h('span', null, part));
 
 export function initPersonas(root: HTMLElement): void {
+  let target: Target = 'claude';
   let rows: Row[] = [];
   let selected = '';
   let current: Item | undefined;
@@ -38,11 +43,18 @@ export function initPersonas(root: HTMLElement): void {
     },
   });
   const rowList = h('div', { class: 'library-rows' });
+  const scope = h('select', { class: 'model-select scope-select', 'aria-label': '应用人设的程序', onchange: () => {
+    target = scope.value as Target;
+    effect.textContent = targets[target].effect;
+    search.value = '';
+    reset();
+  } }, ...Object.entries(targets).map(([value, option]) => h('option', { value }, option.label)));
+  const effect = h('p', { class: 'note' }, targets[target].effect);
   const summary = h('div', { class: 'library-summary', role: 'status' });
   const detail = h('div', { class: 'library-detail', 'aria-label': '人设卡详情' });
   root.append(
     h('div', { class: 'library-heading' }, h('h1', null, '人设卡'), refreshButton, add),
-    h('div', { class: 'library-toolbar' }, search),
+    h('div', { class: 'library-toolbar' }, scope, effect, search),
     h('div', { class: 'library-workspace' }, h('div', { class: 'library-results' }, summary, rowList), detail),
   );
 
@@ -72,7 +84,7 @@ export function initPersonas(root: HTMLElement): void {
       },
         h('span', { class: 'library-row-name', title: item.name }, item.name),
         item.active ? h('span', { class: 'persona-badge' }, '启用') : null,
-        h('span', { class: 'library-meta' }, meta(item)),
+        h('span', { class: 'library-meta' }, ...meta(item)),
       ),
     ));
     if (focusId) [...rowList.querySelectorAll('button')].find((row) => row.dataset.id === focusId)?.focus({ preventScroll: true });
@@ -88,7 +100,7 @@ export function initPersonas(root: HTMLElement): void {
     const version = ++listVersion;
     listing = true;
     if (!rows.length && !quiet) summary.textContent = '正在读取人设卡…';
-    const r = await personas<Listing>('list', { query: search.value.trim() });
+    const r = await personas<Listing>(target, 'list', { query: search.value.trim() });
     if (version !== listVersion) return;
     listing = false;
     if (r.status !== 200) {
@@ -122,7 +134,7 @@ export function initPersonas(root: HTMLElement): void {
     detailError = '';
     detailLoading = true;
     renderDetail();
-    const r = await personas<Item>('get', { id });
+    const r = await personas<Item>(target, 'get', { id });
     if (version !== detailVersion) return;
     detailLoading = false;
     if (r.status === 200) current = r.body;
@@ -150,7 +162,7 @@ export function initPersonas(root: HTMLElement): void {
       h('div', { class: 'library-item-head' },
         h('div', { class: 'library-item-title' },
           h('h2', { class: 'selectable' }, item.name),
-          h('div', { class: 'library-meta' }, meta(item) + (item.active ? ' · 正在启用' : '')),
+          h('div', { class: 'library-meta' }, ...meta(item, ...(item.active ? ['正在启用'] : []))),
         ),
         actions,
       ),
@@ -161,14 +173,15 @@ export function initPersonas(root: HTMLElement): void {
 
   function edit(item?: Item): void {
     if (editor.open) return;
+    const editedTarget = target;
     let busy = false;
     const name = h('input', { type: 'text', value: item?.name ?? '', maxlength: 512, placeholder: '例如：默认人设', required: true });
-    const contents = h('textarea', { rows: 14, required: true, value: item?.text ?? '', placeholder: '输入要作为 system prompt 的文字' });
+    const contents = h('textarea', { rows: 14, required: true, value: item?.text ?? '', placeholder: '输入人设指引' });
     const formError = h('p', { class: 'library-form-error', role: 'alert' });
     const cancel = h('button', { type: 'button', onclick: () => editor.close() }, '取消');
     const submit = h('button', { type: 'submit', class: 'primary' }, '保存');
     const form = h('form', null,
-      h('h2', { id: 'persona-editor-title' }, item ? '编辑人设卡' : '新建人设卡'),
+      h('h2', { id: 'persona-editor-title' }, `${item ? '编辑' : '新建'} ${targets[editedTarget].label} 人设卡`),
       h('label', null, '名称', name),
       h('label', null, '内容', contents),
       formError,
@@ -185,7 +198,7 @@ export function initPersonas(root: HTMLElement): void {
       submit.textContent = '正在保存…';
       const fields: Fields = { name: name.value.trim(), text: contents.value };
       if (item) Object.assign(fields, { id: item.id, if_revision: revision(item) });
-      const r = await personas<Item>(item ? 'update' : 'save', fields);
+      const r = await personas<Item>(editedTarget, item ? 'update' : 'save', fields);
       busy = false;
       for (const input of [name, contents, cancel, submit]) input.disabled = false;
       submit.textContent = '保存';
@@ -195,25 +208,29 @@ export function initPersonas(root: HTMLElement): void {
       }
       editor.close();
       toast(r.body?.restartRequired ? '已保存，重启常驻进程后生效' : item ? '已保存修改' : '已新建人设卡');
-      selected = r.body.id;
-      void refresh(true);
+      if (target === editedTarget) {
+        selected = r.body.id;
+        void refresh(true);
+      }
     };
     editor.showModal();
     name.focus();
   }
 
   async function activate(item: Item): Promise<void> {
-    if (!await confirmDialog(`启用「${item.name}」后，新建的常驻进程会使用它；已在运行的进程需要重启才会生效。`, '启用')) return;
-    const r = await personas<Item>('activate', { id: item.id });
-    toast(r.status === 200 ? '已启用，重启常驻进程后生效' : r.body?.error ?? '启用失败');
-    void refresh(true);
+    const chosen = target;
+    if (!await confirmDialog(`为 ${targets[chosen].label} 启用「${item.name}」？${targets[chosen].effect}`, '启用')) return;
+    const r = await personas<Item>(chosen, 'activate', { id: item.id });
+    toast(r.status === 200 ? (r.body.restartRequired ? '已启用，重启 Claude 常驻进程后生效' : '已启用') : r.body?.error ?? '启用失败');
+    if (target === chosen) void refresh(true);
   }
 
   async function remove(item: Item): Promise<void> {
+    const chosen = target;
     if (!await confirmDialog('确定删除「' + item.name + '」？', '删除')) return;
-    const r = await personas('delete', { id: item.id, if_revision: revision(item) });
+    const r = await personas(chosen, 'delete', { id: item.id, if_revision: revision(item) });
     toast(r.status === 200 ? '已删除' : r.body?.error ?? '删除失败');
-    void refresh(true);
+    if (target === chosen) void refresh(true);
   }
 
   on('page', () => {

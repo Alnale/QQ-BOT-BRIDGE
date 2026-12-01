@@ -1,7 +1,4 @@
-// Persona cards: named system prompts, text only. Managed from the desktop console (see console.c)
-// much like the media library, but stored as one small JSON file. The active card is mirrored to
-// <project>\claude-system-prompt.md, the file sessions.c passes to Claude with --system-prompt-file.
-// A running CLI keeps the copy it started with, so the page tells the user to restart afterwards.
+// Each target owns its cards and selection. Claude retains the legacy book and prompt file.
 #include "personas.h"
 #include "console.h"
 #include "fsx.h"
@@ -13,7 +10,10 @@
 #define NAME_LIMIT 512
 #define TEXT_LIMIT (256 * 1024)
 
-static const char *book_path(void) { return tkeep(data_path("personas.json")); }
+static const char *const target_names[] = {"claude", "gemini", "third-party"};
+static const char *const book_names[] = {"personas.json", "personas-gemini.json", "personas-third-party.json"};
+
+static const char *book_path(PersonaTarget target) { return tkeep(data_path(book_names[target])); }
 
 static char *prompt_path(void) { return tkeep(path_join(PROJECT_DIR, "claude-system-prompt.md")); }
 
@@ -64,24 +64,49 @@ static void seed_from_prompt(Jv *book) {
   jv_sets(book, "active", id);
 }
 
-static Jv *load_book(bool *seeded) {
+static Jv *load_book(PersonaTarget target, bool *seeded) {
   *seeded = false;
-  Jv *book = json_read_file(book_path());
-  if (!jv_is(book, JV_OBJ)) {
-    jv_free(book);
-    book = jv_obj();
-  }
+  Jv *book = json_read_for_update(book_path(target), JV_OBJ, NULL);
+  if (!book) return NULL;
   items_of(book);
   if (!jv_get(book, "active")) jv_sets(book, "active", "");
-  if (items_of(book)->len == 0 && !*jv_gets(book, "active", "")) {
+  if (target == PERSONA_CLAUDE && items_of(book)->len == 0 && !*jv_gets(book, "active", "")) {
     seed_from_prompt(book);
     *seeded = jv_len(items_of(book)) > 0;
   }
   return book;
 }
 
-static bool write_prompt(const char *text) {
-  return file_write(prompt_path(), text, strlen(text));
+static Jv *current_card(Jv *book) {
+  const char *id = jv_gets(book, "active", "");
+  Jv *items = jv_get(book, "items");
+  long index = *id ? item_index(items, id) : -1;
+  return index < 0 ? NULL : jv_at(items, (size_t)index);
+}
+
+Jv *persona_active(PersonaTarget target) {
+  Jv *book = json_read_file(book_path(target));
+  Jv *card = jv_clone(current_card(book));
+  jv_free(book);
+  return card;
+}
+
+static bool persist_book(PersonaTarget target, Jv *book, bool mirror) {
+  if (!mirror) return json_write_atomic(book_path(target), book);
+  const char *file = prompt_path();
+  bool exists = file_exists(file);
+  size_t previousSize = 0;
+  char *previous = exists ? file_read(file, &previousSize) : NULL;
+  if (exists && !previous) return false;
+  const char *text = jv_gets(current_card(book), "text", "");
+  bool written = file_write_atomic(file, text, strlen(text));
+  bool saved = written && json_write_atomic(book_path(target), book);
+  if (written && !saved) {
+    bool restored = exists ? file_write_atomic(file, previous, previousSize) : file_remove(file);
+    if (!restored) log_line("ERROR", "Could not restore Claude persona prompt", file);
+  }
+  free(previous);
+  return saved;
 }
 
 // ---- actions ----
@@ -190,7 +215,6 @@ static int do_update(const Jv *args, Jv *book, Jv **out) {
   bool active = str_eq(id, jv_gets(book, "active", ""));
   jv_setn(item, "revision", revision + 1);
   jv_setn(item, "updated_at", (double)now_ms());
-  if (active && !write_prompt(jv_gets(item, "text", ""))) return fail(out, 500, "无法写入人设文件");
   Jv *o = jv_clone(item);
   jv_setb(o, "active", active);
   jv_setb(o, "restartRequired", active);
@@ -223,8 +247,6 @@ static int do_activate(const Jv *args, Jv *book, Jv **out) {
   Jv *items = items_of(book);
   long i = item_index(items, id);
   if (i < 0) return fail(out, 404, "人设卡已不存在");
-  if (!write_prompt(jv_gets(items->items[i], "text", "")))
-    return fail(out, 500, "无法写入人设文件");
   jv_sets(book, "active", id);
   Jv *o = jv_obj();
   jv_setb(o, "ok", true);
@@ -240,28 +262,34 @@ int personas_request(const char *action, const Jv *args, Jv **out) {
   if (!list && !get && !str_eq(action, "save") && !str_eq(action, "update") &&
       !str_eq(action, "delete") && !str_eq(action, "activate"))
     return fail(out, 400, "使用 list、get、save、update、delete 或 activate");
-  Jv *body = args ? (Jv *)args : jv_obj();
-  FileLock *lock = flock_acquire(tkeep(data_path("personas")));
-  if (!lock) {
-    if (!args) jv_free(body);
-    return fail(out, 500, "人设卡正忙，请重试");
-  }
+  const char *name = jv_gets(args, "target", jv_has(args, "target") ? "" : "claude");
+  PersonaTarget target = PERSONA_CLAUDE;
+  while (target <= PERSONA_THIRD_PARTY && !str_eq(name, target_names[target])) target++;
+  if (target > PERSONA_THIRD_PARTY) return fail(out, 400, "人设类别无效");
+  const char *lockPath = target == PERSONA_CLAUDE ? tkeep(data_path("personas")) : book_path(target);
+  FileLock *lock = flock_acquire(lockPath);
+  if (!lock) return fail(out, 500, "人设卡正忙，请重试");
   bool seeded = false;
-  Jv *book = load_book(&seeded);
+  Jv *book = load_book(target, &seeded);
   int status;
-  if (list) status = do_list(body, book, out);
-  else if (get) status = do_get(body, book, out);
-  else if (str_eq(action, "save")) status = do_save(body, book, out);
-  else if (str_eq(action, "update")) status = do_update(body, book, out);
-  else if (str_eq(action, "delete")) status = do_delete(body, book, out);
-  else status = do_activate(body, book, out);
+  if (!book) status = fail(out, 500, "无法读取人设卡");
+  else if (list) status = do_list(args, book, out);
+  else if (get) status = do_get(args, book, out);
+  else if (str_eq(action, "save")) status = do_save(args, book, out);
+  else if (str_eq(action, "update")) status = do_update(args, book, out);
+  else if (str_eq(action, "delete")) status = do_delete(args, book, out);
+  else status = do_activate(args, book, out);
   bool mutate = !list && !get;
-  if ((seeded || (mutate && status == 200)) && !json_write_atomic(book_path(), book)) {
+  bool mirror = status == 200 && target == PERSONA_CLAUDE && jv_getb(*out, "restartRequired");
+  if ((seeded || (mutate && status == 200)) && !persist_book(target, book, mirror)) {
     jv_free(*out);
     status = fail(out, 500, "无法保存人设卡");
   }
+  if (status == 200) {
+    jv_sets(*out, "target", target_names[target]);
+    if (jv_has(*out, "restartRequired")) jv_setb(*out, "restartRequired", mirror);
+  }
   jv_free(book);
-  if (!args) jv_free(body);
   flock_release(lock);
   if (mutate && status == 200) console_personas_changed();
   return status;

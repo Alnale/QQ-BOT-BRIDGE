@@ -203,13 +203,13 @@
     },
     {
       "name": "qq_bot_set_model",
-      "description": "Switch the QQ Bot model globally or for a specific chat_key. Available: claude-opus, claude-sonnet, claude-haiku. An optional reasoning tier suffix is supported (e.g. claude-sonnet-low or claude-sonnet-max); the default tier is high. Use default to restore inheritance.",
+      "description": "Switch the QQ Bot model globally or for a specific chat_key. Available: carbon, neon, hydrogen (Gemini 4, via the agy CLI), claude-opus, claude-sonnet, claude-haiku. An optional reasoning tier suffix is supported (e.g. carbon-low, neon-xhigh, claude-sonnet-max; Carbon goes up to high, Neon/Hydrogen to xhigh, Claude to max); the default tier is high. Use default to restore inheritance.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "model": {
             "type": "string",
-            "description": "Target model name or alias, e.g. \"claude-sonnet\", \"claude-sonnet-low\", \"claude-opus-max\", \"haiku\", or \"default\" to reset."
+            "description": "Target model name or alias, e.g. \"neon\", \"carbon-low\", \"hydrogen-xhigh\", \"claude-sonnet\", \"claude-opus-max\", \"haiku\", or \"default\" to reset."
           },
           "chat_key": {
             "type": "string",

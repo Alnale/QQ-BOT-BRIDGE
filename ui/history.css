@@ -1,10 +1,16 @@
-/* The message-context window: same cutting-room look as the main window, laid out as a transcript. */
+/* The message-context window: the same light and glass as the main window. The current context and
+   the archives sit on a sheet on the left; the transcript is a conversation of bubbles, people on
+   the left, the bot on the right in the accent colour, with who and when above each bubble. */
 
 body {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px 16px 16px;
   background:
-    radial-gradient(1000px 360px at 20% -160px, var(--accent-weak), transparent 70%),
+    radial-gradient(60vmax circle at 0% 0%, var(--aurora-1), transparent 60%),
+    radial-gradient(55vmax circle at 100% 10%, var(--aurora-2), transparent 60%),
+    radial-gradient(60vmax circle at 80% 110%, var(--aurora-3), transparent 60%),
     var(--bg);
 }
 
@@ -13,37 +19,31 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px 22px 16px;
-  border-bottom: 1px solid var(--line);
+  min-height: 66px;
+  padding: 10px 12px 10px 24px;
+  border-radius: 33px;
+  background: linear-gradient(180deg, var(--glass-hi), var(--glass));
+  backdrop-filter: blur(20px) saturate(2);
+  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-lift);
 }
-
-.context-header h1,
-.context-toolbar h2,
-.context-sidebar h2 {
-  margin: 0;
-  font-weight: 400;
+.context-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-
 .context-header h1 {
-  font: 300 24px/1.15 var(--display);
-  letter-spacing: 0.05em;
-  animation: develop 0.7s var(--ease-out);
+  font: 750 21px/1.25 var(--sans);
+  letter-spacing: 0.01em;
+  animation: title-in 0.8s var(--ease-out);
 }
-.context-toolbar h2 {
-  font: 400 16px/1.2 var(--display);
-  letter-spacing: 0.04em;
-}
-.context-sidebar h2 {
-  font-size: 12px;
-  margin: 18px 10px 8px;
-  color: var(--faint);
+@keyframes title-in {
+  from { opacity: 0; filter: blur(12px); transform: translateY(4px); }
 }
 #chat-meta {
-  color: var(--faint);
-  font: 12px var(--mono);
-}
-#status {
-  color: var(--muted);
+  color: var(--ink-3);
+  font: 400 12px var(--mono);
 }
 .context-actions {
   display: flex;
@@ -51,158 +51,235 @@ body {
   gap: 8px;
 }
 .context-actions select {
-  width: auto;
-}
-.context-title {
-  min-width: 0;
-  overflow-wrap: anywhere;
+  width: 130px;
 }
 
 .context-layout {
   display: grid;
-  grid-template-columns: minmax(150px, 24%) minmax(0, 1fr);
+  grid-template-columns: clamp(200px, 24%, 300px) minmax(0, 1fr);
+  gap: 14px;
   min-height: 0;
 }
-
-.context-sidebar {
-  overflow: auto;
-  padding: 14px 10px;
-  border-right: 1px solid var(--line);
-  background: color-mix(in srgb, var(--surface) 55%, transparent);
+.context-sidebar,
+.context-transcript {
+  min-height: 0;
+  border-radius: var(--r-sheet);
+  background: linear-gradient(180deg, var(--glass-hi), var(--glass) 46%);
+  backdrop-filter: var(--frost);
+  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-shadow);
 }
 
+/* the current context, then the archives */
+.context-sidebar {
+  padding: 8px;
+  overflow: auto;
+}
+.context-sidebar h2 {
+  margin: 18px 12px 8px;
+  color: var(--ink-3);
+  font: 600 12px var(--sans);
+  letter-spacing: 0.04em;
+}
 .context-sidebar button {
   display: block;
   width: 100%;
   height: auto;
-  min-height: 34px;
-  margin-bottom: 2px;
-  padding: 7px 10px;
-  border-radius: var(--r-m);
-  background: transparent;
+  min-height: 0;
+  margin: 0;
+  padding: 11px 14px;
+  border-radius: var(--r-row);
+  background: none;
   box-shadow: none;
-  font-family: var(--numeric), var(--font);
+  color: var(--ink-2);
+  font: 500 13.5px/1.3 var(--figure);
   text-align: left;
   white-space: normal;
 }
+#current {
+  font: 650 14.5px/1.3 var(--sans);
+}
 .context-sidebar button:hover:not(:disabled) {
-  background: var(--hover);
-  box-shadow: none;
+  background: var(--fill);
+  color: var(--ink);
 }
-
 .context-sidebar button[aria-current="true"] {
-  color: var(--accent-text);
-  background: var(--accent-weak);
-  box-shadow: inset 3px 0 0 var(--accent);
-  font-weight: 600;
+  background: var(--glass-hi);
+  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge), 0 8px 20px -12px rgba(52, 40, 140, 0.35);
+  color: var(--accent);
 }
-
 .context-sidebar small,
 .archive-empty {
-  color: var(--faint);
   display: block;
-  font-size: 11px;
-  font-weight: 400;
+  margin-top: 3px;
+  color: var(--ink-3);
+  font: 400 11.5px var(--sans);
+}
+.archive-empty {
+  margin: 4px 14px;
+}
+#older-archives {
+  margin-top: 6px;
+  color: var(--accent);
+  font-family: var(--sans);
+  font-size: 12.5px;
 }
 
-.archive-empty {
-  margin: 6px 10px;
+/* an archive: open it, or delete it (hover / keyboard focus shows the delete button) */
+.archive-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
 }
+.context-sidebar .archive-row .archive-open {
+  flex: 1;
+  min-width: 0;
+  padding-right: 70px;
+}
+.context-sidebar .archive-delete {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  width: auto;
+  height: 26px;
+  margin-top: -13px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--danger-weak);
+  color: var(--danger);
+  font: 600 12px/26px var(--sans);
+  white-space: nowrap;
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 0.2s, transform 0.45s var(--spring), background-color 0.2s, color 0.2s;
+}
+.archive-row:hover .archive-delete,
+.archive-row:focus-within .archive-delete,
+.context-sidebar .archive-delete.armed {
+  opacity: 1;
+  transform: none;
+}
+.context-sidebar .archive-delete:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+  color: var(--danger);
+}
+.context-sidebar .archive-delete.armed {
+  background: var(--danger);
+  color: var(--on-danger);
+  animation: arm 0.45s var(--spring);
+}
+@keyframes arm {
+  from { transform: scale(0.8); filter: blur(3px); }
+}
+
 .context-transcript {
   display: flex;
   flex-direction: column;
-  min-height: 0;
 }
 .context-toolbar {
-  min-height: 52px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 22px;
-  border-bottom: 1px solid var(--line);
+  min-height: 58px;
+  padding: 12px 14px 4px 26px;
+}
+.context-toolbar h2 {
+  font: 700 16px/1.2 var(--sans);
 }
 
 #transcript {
   flex: 1;
   min-height: 0;
+  padding: 8px 26px 30px;
   overflow: auto;
-  padding: 18px 22px;
   user-select: text;
   outline-offset: -3px;
+  -webkit-mask: linear-gradient(to bottom, transparent, #000 16px);
 }
 #status {
-  margin: 12px 0;
+  margin: 30px auto;
+  color: var(--ink-3);
+  font-size: 14px;
+  text-align: center;
 }
 #messages {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 980px;
   margin: 0 auto;
   padding: 0;
-  max-width: 820px;
   list-style: none;
 }
+/* one message: who and when, then the bubble */
 #messages li {
-  max-width: 88%;
-  padding: 12px 16px;
-  margin-bottom: 12px;
-  border-radius: var(--r-l);
-  background: var(--surface);
-  box-shadow: var(--shadow-soft), inset 0 0 0 1px var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: min(78%, 680px);
   overflow-wrap: anywhere;
-  animation: develop 0.5s var(--ease-out);
-}
-
-/* the people on the left, the bot on the right: reads as a conversation, not a log */
-#messages li[data-role="user"] {
-  margin-right: auto;
-  border-bottom-left-radius: 4px;
+  animation: develop 0.5s var(--ease-out) backwards;
 }
 #messages li:not([data-role="user"]) {
-  margin-left: auto;
-  border-bottom-right-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  align-self: flex-end;
+  align-items: flex-end;
 }
 .context-message-meta {
   display: flex;
   align-items: baseline;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 6px;
+  gap: 8px;
+  margin: 0 12px 4px;
 }
 .context-message-meta strong {
-  font-weight: 600;
-}
-#messages li:not([data-role="user"]) .context-message-meta strong {
-  color: var(--accent-text);
+  overflow: hidden;
+  color: var(--ink-2);
+  font: 600 12px/1.4 var(--sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .context-message-meta time {
-  color: var(--faint);
-  font: 11px var(--numeric);
+  color: var(--ink-4);
+  font: 500 11px var(--figure);
 }
 .context-message-text {
-  white-space: pre-wrap;
   margin: 0;
+  padding: 10px 16px;
+  border-radius: 6px 20px 20px 20px;
+  background: var(--glass-hi);
+  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge), 0 4px 14px -8px rgba(40, 30, 120, 0.3);
+  color: var(--ink);
+  font-size: 14px;
   line-height: 1.75;
-  font-size: 13.5px;
+  white-space: pre-wrap;
+}
+#messages li:not([data-role="user"]) .context-message-text {
+  border-radius: 20px 6px 20px 20px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-fill) 84%, #ffffff), var(--accent-fill));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 18px -10px var(--accent-fill);
+  color: var(--on-accent);
+}
+#messages li:not([data-role="user"]) .context-message-text ::selection {
+  background: rgba(255, 255, 255, 0.35);
+  color: #ffffff;
 }
 
 .context-attachments {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
-  gap: 10px;
-  margin-top: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
 }
-
 .context-media {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  border-radius: var(--r-m);
-  background: var(--bg-deep);
-  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: var(--r-panel);
+  background: var(--glass-hi);
+  box-shadow: inset 0 0 0 1px var(--glass-edge), 0 4px 14px -8px rgba(40, 30, 120, 0.3);
 }
-
 .context-media-preview {
-  padding: 8px;
+  padding: 6px;
 }
 .context-media-preview img,
 .context-media-preview video,
@@ -210,17 +287,15 @@ body {
   display: block;
   max-width: 100%;
   margin-inline: auto;
+  border-radius: 14px;
 }
-
 .context-media-preview img {
   max-height: 420px;
   object-fit: contain;
-  border-radius: 6px;
 }
 .context-media-preview video {
   width: 100%;
   max-height: 360px;
-  border-radius: 6px;
   background: #000;
 }
 .context-media-preview audio {
@@ -228,16 +303,16 @@ body {
   height: 42px;
 }
 .context-media figcaption {
-  padding: 7px 10px;
-  color: var(--muted);
+  padding: 8px 12px;
   overflow-wrap: anywhere;
+  color: var(--ink-3);
   font-size: 12px;
 }
 .context-media-preview + figcaption {
-  border-top: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--line);
 }
 .context-media-status {
   margin: 0;
-  color: var(--muted);
+  color: var(--ink-3);
   font-size: 12px;
 }

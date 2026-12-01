@@ -74,6 +74,9 @@ char *tkeep(char *heap);                     // hands a malloc'ed string to the 
 void tmp_reset(void);
 size_t tmp_mark(void);                       // a point to roll back to with tmp_release
 void tmp_release(size_t mark);
+typedef struct TmpOwned TmpOwned;
+TmpOwned *tmp_detach(size_t first, size_t last); // transfer allocations between two marks
+void tmp_owned_free(TmpOwned *owned);
 
 // JavaScript-flavoured string helpers on temporaries.
 bool js_space_at(const char *s, size_t *len);   // s starts with a char matched by JS /\s/ (len = its bytes)

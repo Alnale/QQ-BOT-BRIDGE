@@ -25,7 +25,10 @@
 #define GEMINI_CARRYOVER_TURNS 12
 #define GWLOG_KEEP 300
 #define SUB_QUEUE_LIMIT 1000
+#define SUB_QUEUE_BYTES (1024u * 1024u)
 #define SUB_RESYNC_AFTER 200
+#define DELTA_BATCH_BYTES 4096
+#define DELTA_BATCH_MS 20
 
 static int64_t g_startedAt;
 static Jv *g_gwlog; // the last lines the gateway logged
@@ -33,8 +36,20 @@ static Jv *g_gwlog; // the last lines the gateway logged
 // ---- live events: each listener (an /api/events connection, the desktop window) has its own queue,
 // drained by its own task ----
 
+typedef struct {
+  const char *type; // static event name
+  char *json;
+  size_t bytes, refs;
+} Event;
+
+typedef struct SubEntry {
+  Event *event;
+  struct SubEntry *next;
+} SubEntry;
+
 typedef struct Sub {
-  Jv *queue;   // [[event, data], ...]
+  SubEntry *head, **tail;
+  size_t entries, bytes;
   RtSignal sig;
   bool changePending;
   uint64_t changeAt;
@@ -44,39 +59,93 @@ typedef struct Sub {
 } Sub;
 
 static Sub *g_subs;
+static Buf g_delta;
+static char *g_deltaId;
+static uint64_t g_deltaAt;
+
+static Event *event_new(const char *type, const Jv *data) {
+  char *json = jv_stringify(data, 0);
+  Event *e = xmalloc(sizeof *e);
+  *e = (Event){.type = type, .json = json, .bytes = strlen(json) + 1 + sizeof(SubEntry) + sizeof(Event), .refs = 1};
+  return e;
+}
+
+static void event_unref(Event *e) {
+  if (--e->refs) return;
+  free(e->json);
+  free(e);
+}
+
+static Event *sub_remove(Sub *s, SubEntry **link) {
+  SubEntry *entry = *link;
+  Event *e = entry->event;
+  *link = entry->next;
+  if (!*link) s->tail = link;
+  s->entries--;
+  s->bytes -= e->bytes;
+  free(entry);
+  return e;
+}
+
+static void sub_drop(Sub *s) {
+  if (++s->dropped >= SUB_RESYNC_AFTER) s->resyncPending = true;
+}
 
 // Keeps a slow subscriber's queue bounded: the oldest delta events go first, and once enough were
 // dropped the loop below sends it a snapshot instead (the missing deltas are no longer useful).
 static void sub_trim(Sub *s) {
-  while (s->queue->len > SUB_QUEUE_LIMIT) {
-    size_t victim = (size_t)-1;
-    for (size_t i = 0; i < s->queue->len; i++) {
-      const Jv *tag = jv_at(s->queue->items[i], 0);
-      if (tag && tag->t == JV_STR && str_eq(tag->s, "delta")) {
-        victim = i;
-        break;
-      }
-    }
-    if (victim == (size_t)-1) victim = 0;
-    jv_free(jv_remove(s->queue, victim));
-    if (++s->dropped >= SUB_RESYNC_AFTER) {
-      s->resyncPending = true;
-      break;
-    }
+  while (s->entries > SUB_QUEUE_LIMIT || s->bytes > SUB_QUEUE_BYTES) {
+    SubEntry **victim = &s->head;
+    while (*victim && !str_eq((*victim)->event->type, "delta")) victim = &(*victim)->next;
+    event_unref(sub_remove(s, *victim ? victim : &s->head));
+    sub_drop(s);
   }
 }
 
-static void sub_send(Sub *s, const char *type, const Jv *data) {
-  Jv *e = jv_arr();
-  jv_pushs(e, type);
-  jv_push(e, jv_clone(data));
-  jv_push(s->queue, e);
-  sub_trim(s);
+static void sub_send(Sub *s, Event *e) {
+  if (e->bytes <= SUB_QUEUE_BYTES) {
+    SubEntry *entry = xmalloc(sizeof *entry);
+    *entry = (SubEntry){.event = e};
+    e->refs++;
+    *s->tail = entry;
+    s->tail = &entry->next;
+    s->entries++;
+    s->bytes += e->bytes;
+    sub_trim(s);
+  } else {
+    s->resyncPending = true;
+  }
   rt_signal(&s->sig);
 }
 
+static void publish(const char *type, const Jv *data) {
+  if (!g_subs) return;
+  Event *e = event_new(type, data);
+  for (Sub *s = g_subs; s; s = s->next) sub_send(s, e);
+  event_unref(e);
+}
+
+static void publish_delta(const char *id, const char *text, size_t len) {
+  Jv *o = jv_obj();
+  jv_sets(o, "id", id);
+  jv_set(o, "text", jv_strn(text, len));
+  publish("delta", o);
+  jv_free(o);
+}
+
+static void flush_delta(void) {
+  if (!g_delta.len) return;
+  if (g_subs) publish_delta(g_deltaId, g_delta.p, g_delta.len);
+  g_delta.len = 0;
+  g_delta.p[0] = 0;
+  free(g_deltaId);
+  g_deltaId = NULL;
+  g_deltaAt = 0;
+}
+
 static void broadcast(const char *type, const Jv *data) {
-  for (Sub *s = g_subs; s; s = s->next) sub_send(s, type, data);
+  flush_delta();
+  publish(type, data);
 }
 
 void console_library_changed(const char *kind) {
@@ -94,6 +163,7 @@ void console_personas_changed(void) {
 }
 
 static void on_change(void) {
+  flush_delta();
   for (Sub *s = g_subs; s; s = s->next) {
     if (s->changePending) continue;
     s->changePending = true;
@@ -112,12 +182,23 @@ static void on_log(const char *id, const Jv *entry) {
 }
 
 static void on_delta(const char *id, const char *text) {
-  if (!g_subs) return;
-  Jv *o = jv_obj();
-  jv_sets(o, "id", id);
-  jv_sets(o, "text", text);
-  broadcast("delta", o);
-  jv_free(o);
+  size_t len = strlen(text);
+  if (!g_subs || !len) return;
+  if (g_delta.len && (!str_eq(g_deltaId, id) || len > DELTA_BATCH_BYTES - g_delta.len)) flush_delta();
+  while (len > DELTA_BATCH_BYTES) {
+    size_t n = DELTA_BATCH_BYTES;
+    while (n && ((unsigned char)text[n] & 0xC0) == 0x80) n--;
+    if (!n) n = DELTA_BATCH_BYTES;
+    publish_delta(id, text, n);
+    text += n;
+    len -= n;
+  }
+  if (!g_delta.len) {
+    g_deltaId = xstrdup(id);
+    g_deltaAt = mono_ms() + DELTA_BATCH_MS;
+    for (Sub *s = g_subs; s; s = s->next) rt_signal(&s->sig);
+  }
+  buf_put(&g_delta, text, len);
 }
 
 static void on_gateway_log(const char *level, const char *message, const char *extra, int64_t at) {
@@ -127,10 +208,9 @@ static void on_gateway_log(const char *level, const char *message, const char *e
   jv_sets(line, "level", level);
   jv_sets(line, "msg", message);
   if (extra) jv_sets(line, "extra", extra);
-  jv_push(g_gwlog, jv_clone(line));
-  while (g_gwlog->len > GWLOG_KEEP) jv_free(jv_remove(g_gwlog, 0));
   broadcast("gwlog", line);
-  jv_free(line);
+  jv_push(g_gwlog, line);
+  while (g_gwlog->len > GWLOG_KEEP) jv_free(jv_remove(g_gwlog, 0));
 }
 
 void console_init(void) {
@@ -145,10 +225,9 @@ void console_init(void) {
 // ---- views ----
 
 static Jv *overview(void) {
-  Jv *state = state_read(), *o = jv_obj();
+  Jv *o = jv_obj();
   jv_sets(o, "version", GATEWAY_VERSION);
-  Jv *gw = jv_get(state, "gateway");
-  jv_set(o, "gateway", gw ? jv_clone(gw) : jv_obj());
+  jv_set(o, "gateway", state_gateway_read());
   jv_setn(o, "consoleUptimeSec", llround((now_ms() - g_startedAt) / 1000.0));
   const char *url = mcp_url();
   jv_set(o, "mcpUrl", url ? jv_str(url) : jv_null());
@@ -161,7 +240,6 @@ static Jv *overview(void) {
   jv_setn(settings, "maxResident", max);
   jv_set(o, "settings", settings);
   jv_setn(o, "live", cli_live_count());
-  jv_free(state);
   return o;
 }
 
@@ -523,8 +601,10 @@ static Jv *warm_chat(const char *chatKey) {
     info = cli_warm(&o);
     jv_free(store);
   } else {
-    const char *modelKey = *model ? model : "default";
-    const char *conv = jv_gets(jv_get(jv_get(jv_get(jv_get(state, "chats"), chatKey), "conversationsByModel"), modelKey), "convId", NULL);
+    const char *modelKey = model_session_key(model);
+    Jv *byModel = jv_get(jv_get(jv_get(state, "chats"), chatKey), "conversationsByModel");
+    const char *conv = jv_gets(jv_get(byModel, modelKey), "convId", NULL);
+    if (!conv && *model) conv = jv_gets(jv_get(byModel, model), "convId", NULL); // saved per tier, before families
     bool fresh = !conv || !*conv;
     CliRunOpts o = {.backend = "agy", .chatKey = chatKey, .model = *model ? model : NULL, .convId = fresh ? NULL : conv, .fresh = fresh, .cfg = cfg, .label = label};
     info = cli_warm(&o);
@@ -557,60 +637,77 @@ static Jv *error_body(const char *message) {
   return o;
 }
 
+static Event *view_event(const char *type, Jv *view) {
+  Event *e = event_new(type, view);
+  jv_free(view);
+  return e;
+}
+
+static bool sub_snapshot(Sub *s, const EventSink *sink, bool initial) {
+  Event *ov = view_event("overview", overview());
+  Event *list = view_event("sessions", cli_list());
+  Event *first = initial ? ov : list, *second = initial ? list : ov;
+  bool ok = true;
+  if (sink) {
+    // Initial and recovery snapshots can be larger than the event backlog budget.
+    ok = sink->send(sink->ctx, first->type, first->json) && sink->send(sink->ctx, second->type, second->json);
+  } else {
+    sub_send(s, first);
+    sub_send(s, second);
+  }
+  event_unref(ov);
+  event_unref(list);
+  return ok;
+}
+
 void console_events(const EventSink *sink) {
   Sub *s = xcalloc(1, sizeof *s);
-  s->queue = jv_arr();
+  s->tail = &s->head;
   rt_signal_init(&s->sig);
+  flush_delta();
   s->next = g_subs;
   g_subs = s;
-  Jv *ov = overview(), *list = cli_list();
-  sub_send(s, "overview", ov);
-  sub_send(s, "sessions", list);
-  jv_free(ov);
-  jv_free(list);
+  bool connected = sub_snapshot(s, sink, true);
+  tmp_reset();
   uint64_t nextPing = mono_ms() + 20000;
-  for (;;) {
-    uint64_t seen = s->sig.gen, now = mono_ms();
+  while (connected) {
+    uint64_t now = mono_ms();
+    if (g_deltaAt && now >= g_deltaAt) flush_delta();
     if (s->resyncPending) {
       s->resyncPending = false;
       s->dropped = 0;
-      list = cli_list();
-      ov = overview();
-      sub_send(s, "sessions", list);
-      sub_send(s, "overview", ov);
-      jv_free(list);
-      jv_free(ov);
+      for (SubEntry **link = &s->head; *link;) {
+        const char *type = (*link)->event->type;
+        if (str_eq(type, "sessions") || str_eq(type, "overview")) event_unref(sub_remove(s, link));
+        else link = &(*link)->next;
+      }
+      connected = sub_snapshot(s, sink, false);
+      tmp_reset();
       continue;
     }
     if (s->changePending && now >= s->changeAt) {
       s->changePending = false;
-      list = cli_list();
-      ov = overview();
-      sub_send(s, "sessions", list);
-      sub_send(s, "overview", ov);
-      jv_free(list);
-      jv_free(ov);
+      sub_snapshot(s, NULL, false);
+      tmp_reset();
       continue;
     }
     if (now >= nextPing) {
       if (sink->ping && !sink->ping(sink->ctx)) break;
       nextPing = now + 20000;
     }
-    if (s->queue->len) {
-      Jv *e = jv_remove(s->queue, 0);
-      char *data = jv_stringify(e->items[1], 0);
-      bool ok = sink->send(sink->ctx, e->items[0]->s, data); // may yield
-      free(data);
-      jv_free(e);
+    if (s->head) {
+      Event *e = sub_remove(s, &s->head);
+      connected = sink->send(sink->ctx, e->type, e->json); // may yield
+      event_unref(e);
       tmp_reset();
-      if (!ok) break;
       continue;
     }
     if (sink->gone && sink->gone(sink->ctx)) break;
     uint64_t wake = nextPing;
     if (s->changePending && s->changeAt < wake) wake = s->changeAt;
+    if (g_deltaAt && g_deltaAt < wake) wake = g_deltaAt;
     uint64_t left = wake > now ? wake - now : 0;
-    rt_wait(&s->sig, seen, (uint32_t)(left < 1000 ? left : 1000));
+    rt_wait(&s->sig, s->sig.gen, (uint32_t)(left < 1000 ? left : 1000));
     tmp_reset();
   }
   for (Sub **p = &g_subs; *p; p = &(*p)->next)
@@ -618,8 +715,12 @@ void console_events(const EventSink *sink) {
       *p = s->next;
       break;
     }
-  jv_free(s->queue);
+  while (s->head) event_unref(sub_remove(s, &s->head));
   free(s);
+  if (!g_subs) {
+    flush_delta();
+    buf_free(&g_delta);
+  }
 }
 
 // Server-sent events over an HTTP connection.

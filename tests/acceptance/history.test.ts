@@ -49,6 +49,7 @@ test('Gemini archives a paginated full transcript and starts fresh after /new', 
   const fresh = await h.waitFor(() => h.jsonl('fake-agy-calls.jsonl').find(row => row.prompt.includes('归档后的新问题')));
   assert.doesNotMatch(fresh.prompt, /旧对话|等待中的旧问题|完整的原文末尾/);
   assert.equal(h.ownerReplies('cancelled').length, 0);
+  await h.waitFor(() => h.state().chats?.[chatKey]?.history?.some((row: {role: string}) => row.role === 'assistant'), 8000, 'saved fresh reply');
   await h.restartGateway();
   const archived = await context(h, 'agy', {epoch:0, before:old.nextBefore});
   assert.equal(archived.messages[0].text, long);
@@ -103,3 +104,32 @@ test('a failed archive leaves the active context intact', async (t) => {
   assert.equal(h.state().chats[chatKey].history[0].text, '需要保留的消息');
 });
 
+
+test('an archived context can be deleted; the current one cannot', {timeout:25000}, async (t) => {
+  const h = new Harness();
+  t.after(() => h.stop());
+  await h.start();
+  await h.ready();
+  await say(h, 'to-agy', '/model agy-sonnet');
+  await say(h, 'old', '要删掉的旧对话');
+  assert.match(await say(h, 'archive', '/new'), /已归档/);
+  await say(h, 'kept', '留下的新对话');
+  assert.deepEqual((await context(h, 'agy')).archives.map((row: any) => row.epoch), [0]);
+
+  const post = (args: object) => fetch('http://127.0.0.1:' + h.mcpPort + '/api/context', {
+    method: 'POST',
+    headers: {'content-type': 'application/json', authorization: 'Bearer ' + MCP_TOKEN},
+    body: JSON.stringify({chatKey, backend: 'agy', action: 'delete', ...args}),
+  });
+  const current = await post({epoch: 1});
+  assert.equal(current.status, 400, 'the live context is archived with /new, not deleted');
+  const deleted = await post({epoch: 0});
+  assert.equal(deleted.status, 200);
+  assert.ok((await deleted.json() as any).deleted >= 2);
+  assert.equal((await post({epoch: 0})).status, 404);
+
+  const after = await context(h, 'agy');
+  assert.deepEqual(after.archives, []);
+  assert.ok(after.messages.some((row: any) => row.text.includes('留下的新对话')), 'the current context is untouched');
+  assert.deepEqual((await context(h, 'agy', {epoch: 0})).messages, []);
+});

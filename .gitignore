@@ -7,6 +7,7 @@ node_modules/
 native/out/
 native/app.res
 QQBot.exe
+.qqbot-update/
 *.pdb
 *.ilk
 

@@ -2,6 +2,27 @@
   "items": [
     {
       "type": "menu",
+      "name": "Gemini",
+      "sub_menu_items": [
+        {
+          "type": "send_message",
+          "name": "4 Carbon",
+          "send_message": "/model carbon"
+        },
+        {
+          "type": "send_message",
+          "name": "4 Neon",
+          "send_message": "/model neon"
+        },
+        {
+          "type": "send_message",
+          "name": "4 Hydrogen",
+          "send_message": "/model hydrogen"
+        }
+      ]
+    },
+    {
+      "type": "menu",
       "name": "Claude",
       "sub_menu_items": [
         {

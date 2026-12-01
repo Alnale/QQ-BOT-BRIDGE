@@ -90,21 +90,36 @@ static void gw_state(const char *state, const char *lastError, bool setError) {
   set_gateway_state(p);
 }
 
-// ---- per-chat queues: counters for the "前面还有 N 条" notices and /stop, and FIFO turn chains ----
+// ---- per-chat queues, one worker for each chat and backend with turns ready to run ----
+
+#define CHAT_TURN_LIMIT 32
+
+typedef struct QueuedTurn {
+  Turn turn;
+  TmpOwned *config;
+  uint64_t generation;
+  struct QueuedTurn *next;
+} QueuedTurn;
 
 typedef struct Slot {
   char *key;
-  int pending, gen;
+  int pending, preparing;
+  uint64_t generation;
+  bool claude, worker;
+  QueuedTurn *head, **tail;
   struct Slot *next;
 } Slot;
 
 static Slot *g_claudeQ, *g_geminiQ;
+static void typing_async(const char *chatKey, const char *msgId);
 
 static Slot *slot_of(Slot **list, const char *key) {
   for (Slot *s = *list; s; s = s->next)
     if (str_eq(s->key, key)) return s;
   Slot *s = xcalloc(1, sizeof *s);
   s->key = xstrdup(key);
+  s->claude = list == &g_claudeQ;
+  s->tail = &s->head;
   s->next = *list;
   *list = s;
   return s;
@@ -112,6 +127,105 @@ static Slot *slot_of(Slot **list, const char *key) {
 
 // For other modules (Claude nudges): the Claude queue of a chat.
 int *claude_queue_pending(const char *chatKey) { return &slot_of(&g_claudeQ, chatKey)->pending; }
+
+static void queued_turn_free(QueuedTurn *job) {
+  const Turn *t = &job->turn;
+  free((void *)t->type);
+  free((void *)t->targetId);
+  free((void *)t->senderId);
+  free((void *)t->senderLabel);
+  free((void *)t->senderRole);
+  free((void *)t->msgId);
+  free((void *)t->text);
+  free((void *)t->model);
+  jv_free((Jv *)t->localMedia);
+  jv_free((Jv *)t->quotedMessage);
+  jv_free((Jv *)t->groupContext);
+  tmp_owned_free(job->config);
+  free(job);
+}
+
+static QueuedTurn *queue_remove(Slot *s, QueuedTurn **link) {
+  QueuedTurn *job = *link;
+  *link = job->next;
+  if (!*link) s->tail = link;
+  return job;
+}
+
+static void queue_cancel(Slot *s) {
+  s->generation++;
+  while (s->head) {
+    QueuedTurn *job = queue_remove(s, &s->head);
+    s->pending--;
+    // An ingress task still owns each unfinished reservation.
+    if (job->config) queued_turn_free(job);
+  }
+}
+
+static void queue_worker(void *arg) {
+  Slot *s = arg;
+  while (s->head && s->head->config) {
+    QueuedTurn *job = queue_remove(s, &s->head);
+    const Turn *turn = &job->turn;
+    RtChain *chain = s->claude ? rt_chain_enter(tfmt("%s#claude", s->key)) : NULL; // also used by proactive Claude turns
+    if (s->generation == job->generation && (s->claude || !is_cancelled_msg(turn->msgId))) {
+      if (s->claude) {
+        if (str_eq(turn->type, "c2c") && turn->msgId) typing_async(turn->chatKey, turn->msgId);
+        claude_dispatch(turn);
+      } else {
+        gemini_run_turn(turn);
+      }
+    }
+    if (chain) rt_chain_leave(chain);
+    s->pending--;
+    queued_turn_free(job);
+    tmp_reset();
+  }
+  s->worker = false;
+}
+
+static QueuedTurn *queue_reserve(Slot *s) {
+  if (!g_running || s->pending >= CHAT_TURN_LIMIT || s->preparing >= CHAT_TURN_LIMIT) return NULL;
+  QueuedTurn *job = xcalloc(1, sizeof *job);
+  job->generation = s->generation;
+  *s->tail = job;
+  s->tail = &job->next;
+  s->pending++;
+  s->preparing++;
+  return job;
+}
+
+// Publish the completed turn or release its reservation. On success the worker owns its JSON trees.
+static bool queue_finish(Slot *s, QueuedTurn *job, const Turn *t, size_t cfgStart, size_t cfgEnd) {
+  s->preparing--;
+  if (s->generation != job->generation) {
+    free(job);
+    return false;
+  }
+  if (t) {
+    job->config = tmp_detach(cfgStart, cfgEnd);
+    job->turn = *t;
+    job->turn.chatKey = s->key;
+    job->turn.type = xstrdup(t->type);
+    job->turn.targetId = xstrdup(t->targetId);
+    job->turn.senderId = xstrdup(t->senderId);
+    job->turn.senderLabel = xstrdup(t->senderLabel);
+    job->turn.senderRole = xstrdup(t->senderRole);
+    job->turn.msgId = xstrdup(t->msgId);
+    job->turn.text = xstrdup(t->text);
+    job->turn.model = xstrdup(t->model);
+  } else {
+    QueuedTurn **link = &s->head;
+    while (*link != job) link = &(*link)->next;
+    free(queue_remove(s, link));
+    s->pending--;
+  }
+  if (!s->worker && s->head && s->head->config) {
+    s->worker = true;
+    rt_spawn("qq-turn", queue_worker, s);
+  }
+  return t != NULL;
+}
 
 // ---- duplicate deliveries: by message id and by msg_idx ----
 
@@ -312,7 +426,9 @@ static const char *const NICK_WORDS[] = {"/nick", "/昵称", NULL};
 
 static void handle_incoming(void *arg) {
   Incoming *in = arg;
+  size_t cfgStart = tmp_mark();
   const Config *cfg = config_load();
+  size_t cfgEnd = tmp_mark();
   const char *type = in->type, *targetId = in->targetId, *senderId = in->senderId, *msgId = in->msgId;
   char *chatKey = tfmt("%s:%s", type, targetId);
   SceneExt sx = parse_scene_ext(in->messageScene);
@@ -485,7 +601,7 @@ static void handle_incoming(void *arg) {
   }
   if (c.claudeActive && (str_eq(trimmed, "/new") || str_eq(trimmed, "/reset"))) {
     if (!claude_store_reset(chatKey)) { say(&c, STATE_SAVE_ERROR, NULL, 0); goto cleanup; }
-    slot_of(&g_claudeQ, chatKey)->gen++;
+    queue_cancel(slot_of(&g_claudeQ, chatKey));
     ledger_cancel_chat(chatKey, "claude", msgId);
     cli_stop_busy(chatKey, "claude");
     say(&c, "已归档 Claude 的消息上下文，下一条消息将开启新对话。", NULL, 0);
@@ -518,12 +634,12 @@ static void handle_incoming(void *arg) {
     Slot *q = slot_of(&g_claudeQ, chatKey);
     int claudeQueued = q->pending - (cli_is_busy(chatKey, "claude") ? 1 : 0);
     if (claudeQueued < 0) claudeQueued = 0;
-    q->gen++; // queued Claude turns see the new generation and skip themselves
+    queue_cancel(q);
     bool claudeStopped = cli_stop_busy(chatKey, "claude");
     Slot *gq = slot_of(&g_geminiQ, chatKey);
     int geminiQueued = gq->pending - (cli_is_busy(chatKey, "agy") ? 1 : 0);
     if (geminiQueued < 0) geminiQueued = 0;
-    gq->gen++;
+    queue_cancel(gq);
     ledger_cancel_chat(chatKey, "gemini", msgId);
     bool geminiStopped = cli_stop_busy(chatKey, "agy");
     // MCP clients: drop what they have not fetched yet; their replies to this chat's open messages are refused.
@@ -585,7 +701,7 @@ static void handle_incoming(void *arg) {
 
   if (str_eq(trimmed, "/new") || str_eq(trimmed, "/reset")) {
     if (!reset_gemini_context(chatKey, NULL)) { say(&c, STATE_SAVE_ERROR, NULL, 0); goto cleanup; }
-    slot_of(&g_geminiQ, chatKey)->gen++;
+    queue_cancel(slot_of(&g_geminiQ, chatKey));
     ledger_cancel_chat(chatKey, "gemini", msgId);
     cli_stop_busy(chatKey, "agy");
     say(&c, "已归档消息上下文，下一条消息将开启新对话。", NULL, 0);
@@ -668,7 +784,7 @@ static void handle_incoming(void *arg) {
     parse_model_id(next.modelId, &np);
     say(&c,
         is_claude_model(next.modelId) ? tfmt("推理等级已改为 %s（%s），对话会接着上一轮继续。", np.tier, next.displayName)
-                                      : tfmt("推理等级已切到 %s -> %s 喵～下条消息生效。", np.tier, next.displayName),
+                                      : tfmt("推理等级已切到 %s -> %s 喵～对话会接着上一轮继续。", np.tier, next.displayName),
         NULL, 0);
     goto cleanup;
   }
@@ -694,10 +810,10 @@ static void handle_incoming(void *arg) {
       buttons[nButtons++] = (Button){"默认模型", "/model default"};
       buttons[nButtons++] = (Button){"新对话", "/new"};
       char *help = tfmt("当前生效模型: %s%s\n会话指定: %s\n全局热设置: %s\n\n快捷热切换（自动继承上下文，切回原模型直接续接暖缓存）:\n%s\n"
-                        "推理等级: 不写默认 high；/model claude-sonnet low、/model claude-sonnet max\n"
+                        "推理等级: 不写默认 high；/model carbon low、/model neon xhigh、/model claude-sonnet max\n"
                         "/model client 名字  (交给连到网关 MCP 的客户端，如 /model client cursor)\n"
                         "/effort <等级>      (只改当前模型的推理等级)\n"
-                        "/model global claude-sonnet  (切换全局默认)\n"
+                        "/model global neon  (切换全局默认)\n"
                         "/model default      (恢复默认)\n"
                         "/nick 你的名字       (设置称呼)\n"
                         "/stop  /撤回         (停止任务 / 撤回机器人上一条，2 分钟内)",
@@ -724,7 +840,7 @@ static void handle_incoming(void *arg) {
       ModelArgs ma = parse_model_command_args(targetStr);
       Resolved r = ma.found && !ma.error && ma.resolved.found ? ma.resolved : resolve_model_input(targetStr);
       if (!r.found || r.error) {
-        say(&c, r.error ? r.error : tfmt("没认出模型 \"%s\"，试试 /model global claude-sonnet 或 /model global claude-opus low", targetStr), NULL, 0);
+        say(&c, r.error ? r.error : tfmt("没认出模型 \"%s\"，试试 /model global neon 或 /model global carbon low", targetStr), NULL, 0);
         goto cleanup;
       }
       s = state_begin();
@@ -743,7 +859,7 @@ static void handle_incoming(void *arg) {
     if (!ma.found || ma.error) {
       say(&c,
           ma.error ? tfmt("%s 喵～", ma.error)
-                   : tfmt("没认出模型 \"%s\" 喵～\n试试：/model claude-sonnet、/model claude-opus low、/model claude-haiku、/model default", argTxt),
+                   : tfmt("没认出模型 \"%s\" 喵～\n试试：/model neon、/model carbon low、/model hydrogen xhigh、/model claude-sonnet、/model default", argTxt),
           NULL, 0);
       goto cleanup;
     }
@@ -784,7 +900,8 @@ static void handle_incoming(void *arg) {
     if (!*ma.inlinePrompt) {
       s = state_read();
       char *nextEffective = effective_model(s, cfg, chatKey);
-      bool hasWarm = jv_has(jv_get(jv_get(jv_get(s, "chats"), chatKey), "conversationsByModel"), nextEffective);
+      Jv *byModel = jv_get(jv_get(jv_get(s, "chats"), chatKey), "conversationsByModel");
+      bool hasWarm = jv_has(byModel, model_session_key(nextEffective)) || jv_has(byModel, nextEffective);
       jv_free(s);
       char *nextClient = client_name_of(nextEffective);
       if (nextClient) {
@@ -815,14 +932,14 @@ static void handle_incoming(void *arg) {
     state_commit(s);
   }
 
-  // Drawing relied on Gemini, which is retired; Claude never receives /画图.
-  if (str_eq(activeBackend, "claude") && is_gemini_only_command(trimmed)) {
-    SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .senderName = "Claude", .content = GEMINI_ONLY_NOTICE, .cfg = cfg};
+  // /画图 is retired (policy): whichever model the chat uses, the request never reaches it.
+  if (is_retired_command(trimmed)) {
+    SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .senderName = c.voiceName, .content = RETIRED_COMMAND_NOTICE, .cfg = cfg};
     qq_say(&o);
     goto cleanup;
   }
 
-  // Task commands (/总结 /翻译 /搜索 /画图 /表情 /提醒) become a request for the active model.
+  // Task commands (/总结 /翻译 /搜索 /表情 /提醒) become a request for the active model.
   {
     PromptCommand task = expand_prompt_command(trimmed, quotedMessage != NULL, isGroup);
     if (task.usage) {
@@ -847,15 +964,38 @@ static void handle_incoming(void *arg) {
     Jv *s = state_read();
     char *turnModel = effective_model(s, cfg, chatKey);
     jv_free(s);
+    char *turnClient = client_name_of(turnModel);
+    bool claude = is_claude_model(turnModel);
+    Slot *q = NULL;
+    QueuedTurn *job = NULL;
+    int ahead = 0;
+    if (!turnClient && (claude || msgId)) {
+      q = slot_of(claude ? &g_claudeQ : &g_geminiQ, chatKey);
+      ahead = q->pending;
+      job = queue_reserve(q);
+      if (!job) {
+        if (g_running) {
+          SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .noDeferOnLimit = true,
+                        .senderName = claude ? "Claude" : NULL, .cfg = cfg, .buttons = STOP_BUTTON, .nButtons = 1,
+                        .content = "这个聊天的待处理消息已满。请等前面的消息处理完再重发，或者发 /stop 取消。"};
+          qq_say(&o);
+        }
+        goto cleanup;
+      }
+    }
     // Group chatter the bot saw without being @'d since it last answered here (needs "接收所有消息").
     Jv *groupContext = isGroup && cfg->groupContext ? take_group_context(chatKey, msgId, 20) : jv_arr();
     Turn turn = {.cfg = cfg, .chatKey = chatKey, .type = type, .targetId = targetId, .senderId = senderId, .senderLabel = senderLabel,
                  .senderRole = senderRole, .msgId = msgId, .text = effectiveText, .model = turnModel, .localMedia = localMedia,
                  .quotedMessage = quotedMessage, .groupContext = groupContext};
-    char *turnClient = client_name_of(turnModel);
+    if (job && job->generation != q->generation) {
+      queue_finish(q, job, NULL, cfgStart, cfgEnd);
+      jv_free(groupContext);
+      goto cleanup;
+    }
     if (turnClient) {
       route_to_client(&c, type, senderLabel, effectiveText, localMedia, groupContext, turnClient);
-    } else if (is_claude_model(turnModel)) {
+    } else if (claude) {
       Jv *previous = claude_store_get(chatKey), *entry = jv_obj();
       jv_sets(entry, "role", "user");
       jv_sets(entry, "sender", senderLabel);
@@ -871,23 +1011,11 @@ static void handle_incoming(void *arg) {
       history_record(chatKey, "claude", jv_geti(previous, "epoch", 0), jv_get(previous, "history"), entry);
       jv_free(entry);
       jv_free(previous);
-      Slot *q = slot_of(&g_claudeQ, chatKey);
-      int ahead = q->pending, gen = q->gen;
-      q->pending++;
-      if (ahead > 0) {
+      if (ahead > 0 && job->generation == q->generation) {
         SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .senderName = "Claude", .notAnswer = true, .buttons = STOP_BUTTON, .nButtons = 1,
                       .cfg = cfg, .content = tfmt("前面还有 %d 条在处理，这条排上队了（发 /stop 可以全部取消）。", ahead)};
         qq_say(&o);
       }
-      // Own queue, so a long Claude turn never holds up Gemini messages (and vice versa).
-      RtChain *chain = rt_chain_enter(tfmt("%s#claude", chatKey));
-      if (q->gen != gen) log_info(tfmt("Skipped Claude turn %s for %s: cancelled by /stop", msgId ? msgId : "-", chatKey), NULL);
-      else {
-        if (str_eq(type, "c2c") && msgId) typing_async(chatKey, msgId);
-        claude_dispatch(&turn);
-      }
-      q->pending--;
-      rt_chain_leave(chain);
     } else if (!msgId) {
       // Button taps / menu items carry no msg_id, and Gemini's tools need one to answer.
       SendOpts o = {.chatKey = chatKey, .noRecordHistory = true, .notAnswer = true, .content = "这个按钮只能发指令哦，想聊天直接打字给我喵～", .cfg = cfg};
@@ -895,25 +1023,28 @@ static void handle_incoming(void *arg) {
     } else {
       // Gemini: a turn on this chat's resident agy process, queued per chat.
       if (str_eq(type, "c2c")) typing_async(chatKey, msgId);
-      Slot *gq = slot_of(&g_geminiQ, chatKey);
-      int ahead = gq->pending, gen = gq->gen;
-      gq->pending++;
       // Same courtesy notice Claude gives: say when earlier messages are still being worked on.
       if (ahead > 0) {
         SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .notAnswer = true, .noDeferOnLimit = true, .buttons = STOP_BUTTON, .nButtons = 1,
                       .cfg = cfg, .content = tfmt("前面还有 %d 条我还没回完，这条排上队啦（发 /stop 可以全部叫停）喵～", ahead)};
         qq_say(&o);
       }
-      if (gq->gen != gen) {
-        gq->pending--;
+      if (job->generation != q->generation) {
+        queue_finish(q, job, NULL, cfgStart, cfgEnd);
         jv_free(groupContext);
         goto cleanup;
       }
       Jv *s2 = state_begin();
       if (!s2) {
-        gq->pending--;
+        queue_finish(q, job, NULL, cfgStart, cfgEnd);
         jv_free(groupContext);
         say(&c, STATE_SAVE_ERROR, NULL, 0);
+        goto cleanup;
+      }
+      if (job->generation != q->generation) {
+        state_abort(s2);
+        queue_finish(q, job, NULL, cfgStart, cfgEnd);
+        jv_free(groupContext);
         goto cleanup;
       }
       Jv *ib = jv_get(jv_get(s2, "inbox"), msgId);
@@ -925,7 +1056,7 @@ static void handle_incoming(void *arg) {
       turn.currentUserSeq = jv_getn(historyChat, "historySeq", 0);
       turn.contextEpoch = jv_geti(historyChat, "contextEpoch", 0);
       if (!state_commit(s2)) {
-        gq->pending--;
+        queue_finish(q, job, NULL, cfgStart, cfgEnd);
         jv_free(groupContext);
         say(&c, STATE_SAVE_ERROR, NULL, 0);
         goto cleanup;
@@ -936,13 +1067,13 @@ static void handle_incoming(void *arg) {
       jv_sets(tag, "via", "gemini");
       jv_setn(tag, "contextEpoch", (double)turn.contextEpoch);
       ledger_tag(msgId, tag);
-      RtChain *chain = rt_chain_enter(chatKey);
-      if (gq->gen != gen || is_cancelled_msg(msgId)) log_info(tfmt("Skipped Gemini turn %s for %s: cancelled by /stop", msgId, chatKey), NULL);
-      else gemini_run_turn(&turn);
-      gq->pending--;
-      rt_chain_leave(chain);
     }
-    jv_free(groupContext);
+    if (job && queue_finish(q, job, &turn, cfgStart, cfgEnd)) {
+      localMedia = NULL;
+      quotedMessage = NULL;
+    } else {
+      jv_free(groupContext);
+    }
   }
 
 cleanup:
@@ -1526,12 +1657,11 @@ static void begin_connections(void) {
   rt_spawn("qq-connect",start_connections,(void *)(uintptr_t)g_epoch);
 }
 
-// Only active turns retain a slot across a yield. Once all turns have drained,
-// no queued turn can observe its old cancellation generation.
+// A scheduled worker or an ingress with a reservation may outlive the queue contents.
 static void free_idle_slots(Slot **list) {
   while (*list) {
     Slot *slot = *list;
-    if (slot->pending) list = &slot->next;
+    if (slot->pending || slot->preparing || slot->worker) list = &slot->next;
     else {
       *list = slot->next;
       free(slot->key);
@@ -1655,6 +1785,8 @@ void gateway_bot_stop(void) {
   if (!g_running) return;
   g_running = false;
   g_stopping = true;
+  for (Slot *s = g_claudeQ; s; s = s->next) queue_cancel(s);
+  for (Slot *s = g_geminiQ; s; s = s->next) queue_cancel(s);
   end_connections();
   cli_stop_all();
   log_info("Bot stopped", NULL);

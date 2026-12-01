@@ -137,7 +137,7 @@ test('the desktop window drives the bot in-process', { skip, timeout: 120_000 },
     assert.equal(await new Promise((r) => second.once('exit', r)), 0);
     assert.equal(app.exitCode, null);
 
-    // Chats use a closed three-model catalog (Gemini was retired) and display old reasoning-tier IDs by model name.
+    // Chats offer the Gemini (agy) and Claude families and display old reasoning-tier IDs by model name.
     const ownerChat = 'c2c:D46A24819925CA0DF842F572358C8120';
     h.c2c('old-model', '/model claude-opus low');
     await h.waitFor(() => h.readJson('state.json').chats[ownerChat]?.model === 'claude-code-opus-low');
@@ -145,6 +145,7 @@ test('the desktop window drives the bot in-process', { skip, timeout: 120_000 },
     await page.until('#page-chats tbody', (s) => s.includes('Claude 5.5 Opus'), 'chat row with model label');
     await page.click('#page-chats tbody tr');
     assert.deepEqual(await page.js("[...document.querySelectorAll('#chat-model optgroup')].map(g => [g.label, ...[...g.children].map(o => o.textContent)])"), [
+      ['Gemini', '4 Carbon', '4 Neon', '4 Hydrogen'],
       ['Claude', '5.5 Opus', '5.5 Sonnet', '5.5 Haiku'],
     ]);
     assert.equal(await page.js("document.querySelector('#chat-model').selectedOptions[0].textContent"), '5.5 Opus');
@@ -168,7 +169,7 @@ test('the desktop window drives the bot in-process', { skip, timeout: 120_000 },
     await page.click('[data-page=settings]');
     await page.js(`(() => { const i = document.querySelector('#page-settings input[type=number]'); i.value = '30'; i.dispatchEvent(new Event('input')); })()`);
     await page.clickText('#page-settings button', '保存');
-    await page.until('#page-settings .msg', (s) => s.includes('已保存'), 'settings saved');
+    await page.until('#page-settings section:nth-child(2) .msg', (s) => s.includes('已保存'), 'settings saved');
     assert.equal(h.readJson('console-settings.json').idleMinutes, 30);
 
     // stop (after confirming) frees gateway.lock; start connects again

@@ -64,7 +64,7 @@ export function initChats(root: HTMLElement): void {
     h('div', { class: 'page-head' }, h('h1', null, '聊天'), h('span', { class: 'hint' }, '最近 50 个，按最后一条消息排序')),
     h(
       'div',
-      { class: 'page-body card' },
+      { class: 'page-body' },
       tableWrap,
       empty,
       h(

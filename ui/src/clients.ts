@@ -4,12 +4,12 @@ import { post } from './bridge.ts';
 import { app, on } from './app.ts';
 import { ago, h, toast } from './util.ts';
 
-const info = h('div', { class: 'info card' });
+const info = h('div', { class: 'address' });
 const tbody = h('tbody');
 const empty = h('div', { class: 'empty' }, h('strong', null, '还没有客户端连过来'), h('span', null, '客户端第一次调用工具以后会出现在这里。'));
 const tableWrap = h(
   'div',
-  { class: 'card', style: 'overflow:hidden' },
+  { class: 'table-wrap' },
   h(
     'table',
     null,

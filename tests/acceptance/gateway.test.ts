@@ -31,12 +31,13 @@ test('owner /ping in private chat is answered', async () => {
   assert.match(textOf(reply), /在线/);
 });
 
-test('/model help has three model buttons and separate settings actions', async () => {
+test('/model help lists the Gemini and Claude models as buttons, plus settings actions', async () => {
   c2c('m-model', '/model');
   const reply = await h.waitFor(() => ownerReplies('m-model')[0], 8000, 'model help');
   assert.equal(reply.body.msg_type, 2);
   const labels = buttonsOf(reply).map((b) => b.render_data.label);
-  assert.deepEqual(labels, ['5.5 Opus', '5.5 Sonnet', '5.5 Haiku', '推理等级', '默认模型', '新对话']);
+  assert.deepEqual(labels, ['4 Carbon', '4 Neon', '4 Hydrogen', '5.5 Opus', '5.5 Sonnet', '5.5 Haiku', '推理等级', '默认模型', '新对话']);
+  assert.match(textOf(reply), /Gemini\n- 4 Carbon · \/model carbon\n- 4 Neon · \/model neon\n- 4 Hydrogen · \/model hydrogen\nClaude/);
   assert.equal(reply.body.keyboard.content.rows[0].buttons[0].action.type, 2);
 });
 
@@ -151,6 +152,37 @@ test('/model claude-sonnet max and /model haiku select the direct Claude models'
   c2c('m-haiku', '/model haiku');
   await h.waitFor(() => chatModel() === 'claude-code-haiku-high', 8000, 'haiku');
   c2c('m-back', '/model default');
+  await h.waitFor(() => chatModel() === null, 8000, 'back to default');
+});
+
+test('Gemini runs on agy the way Claude runs on claude: --model <family> --effort <tier>, one conversation per family', async () => {
+  const modelArgs = (call: any) => {
+    const i = call.args.indexOf('--model');
+    return call.args.slice(i, i + 4);
+  };
+  c2c('m-neon', '/model neon');
+  await h.waitFor(() => chatModel() === 'gemini-4-neon-high', 8000, 'neon selected');
+  c2c('m-neon-1', '你好');
+  await h.waitFor(() => ownerReplies('m-neon-1').some((r) => textOf(r).includes('假装的回答：你好')), 15000, 'gemini answer');
+  const first = callFor('m-neon-1')[0];
+  assert.deepEqual(modelArgs(first), ['--model', 'gemini-4-neon', '--effort', 'high']);
+  assert.ok(!first.args.includes('--conversation'));
+  // A tier change keeps the conversation, like Claude: the process restarts on it with the new effort.
+  c2c('m-neon-eff', '/effort xhigh');
+  await h.waitFor(() => chatModel() === 'gemini-4-neon-xhigh', 8000, 'neon xhigh');
+  c2c('m-neon-2', '再来');
+  await h.waitFor(() => ownerReplies('m-neon-2').length > 0, 15000, 'second answer');
+  const second = callFor('m-neon-2')[0];
+  assert.deepEqual(modelArgs(second), ['--model', 'gemini-4-neon', '--effort', 'xhigh']);
+  assert.equal(second.args[second.args.indexOf('--conversation') + 1], first.conv);
+  assert.deepEqual(Object.keys(ownerChat().conversationsByModel).filter((k) => k.startsWith('gemini-4-neon')), ['gemini-4-neon']);
+  // Tiers agy does not offer are refused before anything runs.
+  c2c('m-carbon-bad', '/model carbon xhigh');
+  const bad = await h.waitFor(() => ownerReplies('m-carbon-bad')[0], 8000, 'carbon tier refusal');
+  assert.match(textOf(bad), /low \/ medium \/ high/);
+  c2c('m-hydrogen', '/model gemini 4 hydrogen medium');
+  await h.waitFor(() => chatModel() === 'gemini-4-hydrogen-medium', 8000, 'hydrogen medium');
+  c2c('m-gem-back', '/model default');
   await h.waitFor(() => chatModel() === null, 8000, 'back to default');
 });
 

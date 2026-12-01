@@ -1,6 +1,6 @@
 # QQ 魔法猫猫：独立 QQ 网关
 
-一个独立运行的 QQ 机器人网关（v1.8）。它直接连接腾讯官方 QQ 机器人（WebSocket 长连接 + OpenAPI v2），**按每个聊天当前的模型，把消息交给对应 CLI 的常驻进程**（每个聊天一个，之后的消息都复用它，不再每次重新启动）；这些进程可以在桌面程序 **QQBot.exe** 里像 IDE 一样查看和管理。另外提供一个 **MCP 服务**，给没有适配的客户端接入：使用 QQ 工具，或者接管某个聊天、自己回复。不依赖 Antigravity App，不需要额外的 API Key 或公网服务器。
+一个独立运行的 QQ 机器人网关（v2.0）。它直接连接腾讯官方 QQ 机器人（WebSocket 长连接 + OpenAPI v2），**按每个聊天当前的模型，把消息交给对应 CLI 的常驻进程**（每个聊天一个，之后的消息都复用它，不再每次重新启动）；这些进程可以在桌面程序 **QQBot.exe** 里像 IDE 一样查看和管理。另外提供一个 **MCP 服务**，给没有适配的客户端接入：使用 QQ 工具，或者接管某个聊天、自己回复。不依赖 Antigravity App，不需要额外的 API Key 或公网服务器。
 
 ## 架构
 
@@ -22,13 +22,13 @@ QQBot.exe 内的 C 网关（native\src\gateway.c）
 
 | 聊天的模型 | 由谁回复 | 怎么切过去 |
 |---|---|---|
-| Gemini 系列 | agy CLI 常驻进程（`agy --input-format stream-json`） | `/model neon`、`/model carbon low` … |
+| Gemini 系列 | agy CLI 常驻进程（`agy --input-format stream-json --model gemini-4-<型号> --effort <等级>`） | `/model neon`、`/model carbon low` … |
 | Claude 系列 | Claude Code CLI 常驻进程（`claude -p --input-format stream-json`） | `/model claude`、`/model sonnet`、`/model haiku` |
 | `client:<名字>` | 连到网关 MCP 的客户端 | QQ 里发 `/model client <名字>`，或客户端调用 `qq_claim_chat` |
 
 CLI 适配器在 `native\src\sessions.c`。模型路由在 `core.c`，每轮消息的处理在 `turns.c`。
 
-## 常驻进程（v1.8）
+## 常驻进程（v2.0）
 
 **为什么常驻**：以前每条消息都重新启动一次 CLI。实测 Claude 每条消息多花 6.5–7.5 秒在启动上（其中约 5 秒是 Claude Code 自己配置的 blender MCP）。现在每个聊天保留一个进程，消息从标准输入一条条送进去：实测 Claude 第一条约 2.4 秒出字，同一进程的第二条约 1.1 秒。不调用模型时不消耗额度，占用的只是本机内存（实测一个 Claude 进程连同它自己的 MCP 服务约 380 MB）。
 
@@ -58,11 +58,17 @@ CLI 适配器在 `native\src\sessions.c`。模型路由在 `core.c`，每轮消�
 - **数据从哪来**：网关在 `http://127.0.0.1:18790/api/` 提供管理接口（只有本机能访问，要带 token），桌面界面通过 WebView2 消息直接调用进程内的同一套处理函数，外部工具可以调用 HTTP 接口。网关不再提供网页。
 - **重新编译**：`native\build.cmd`（先运行 `npm ci` 安装界面构建依赖，需要 Node、clang、Windows SDK 和 MSVC 链接库）。图标由 `native\make-icon.ps1` 从机器人头像生成。
 
+### 软件更新
+
+在「设置 → 软件更新」查看版本、手动检查或关闭自动更新。桌面程序启动后及每 6 小时检查一次 GitHub 正式发布。下载的 Windows x64 程序须通过 SHA-256 校验，随后在正常退出时安装。
+
+发布新版时，先更新 `native/src/version.h`，再推送与之匹配的 `v主版本.次版本.修订号` 标签。GitHub Actions 会构建、跑单元测试并发布 Windows x64 版 `QQBot.exe`。
+
 ## 会话上下文
 
 在「常驻进程」双击一行，或点击该进程的「消息上下文」，可打开独立窗口。在「聊天」页选中聊天也能打开该窗口，方便查看进程已退出的记录。
 
-当前对话的消息会存到数据目录下的 `context.sqlite3`。用 `/new` 开启新对话后，原消息可以在「历史归档」按对话查看。归档不会进入新对话的模型提示。窗口按页读取完整文本，并直接预览还在附件缓存或媒体库里的图片、视频和音频。远程附件需要点击加载，普通文件和缓存已清理的附件会显示文件名。旧版本能导入的范围以本机仍保留的历史缓存为准。
+当前对话的消息会存到数据目录下的 `context.sqlite3`。用 `/new` 开启新对话后，原消息可以在「历史归档」按对话查看。归档不会进入新对话的模型提示。不需要的归档可以删除：把鼠标移到归档上点「删除」，再点一次「确认删除」（3 秒内）；只删消息记录，当前上下文不能删，附件缓存照常按时清理。窗口按页读取完整文本，并直接预览还在附件缓存或媒体库里的图片、视频和音频。远程附件需要点击加载，普通文件和缓存已清理的附件会显示文件名。旧版本能导入的范围以本机仍保留的历史缓存为准。
 
 ## 共享媒体库
 
@@ -124,7 +130,7 @@ Gemini 插件的 `mcp_config.json` 中，`mcpServers.bridge.command` 填写项�
 
 ### 在自己启动的 Antigravity CLI 会话中使用 QQ 工具
 
-在 QQ Bot 的 `.env` 填写 `QQ_AGY_MCP_CLIENT=agy`，由名为 `agy` 的 MCP 客户端查看 Gemini 路由下的 QQ 收件箱。普通消息会保存到收件箱。Claude 和其他命名的 MCP 客户端继续使用各自的路由。
+默认情况下 Gemini 聊天由网关常驻的 agy 进程自动回复（和 Claude 一样）。只有想改成手动处理时，才在 QQ Bot 的 `.env` 填写 `QQ_AGY_MCP_CLIENT=agy`：之后 Gemini 路由下的消息不再启动 agy，而是留在 QQ 收件箱，由名为 `agy` 的 MCP 客户端查看。普通消息会保存到收件箱。Claude 和其他命名的 MCP 客户端继续使用各自的路由。
 
 Antigravity 插件的 `mcp_config.json` 注册本地 `QQBot.exe mcp-stdio`。QQ Bot 网关运行后，在 PowerShell 启动 `agy`，按需让它查看指定聊天。它可用 `qq_bot_list_chats` 找到 `lastMsgId`，用 `qq_bot_get_message` 读取消息，再按用户要求用 `qq_bot_reply` 回复。媒体库仍使用 `qq_bot_library`。
 
@@ -194,7 +200,7 @@ Antigravity 插件的 `mcp_config.json` 注册本地 `QQBot.exe mcp-stdio`。QQ 
 - `/model claude`（Opus 5.5）、`/model claude-sonnet`（Sonnet 5.5）、`/model haiku`（Haiku 5.5）：切到 Claude，走本机 Claude Code，不经过 Antigravity 会话
 - `/model neon`、`/model default` 等：切回 Gemini。`/model opus`、`/model sonnet` 也是直连 Claude；Antigravity 里的 Claude 改用 `/model agy-opus`、`/model agy-sonnet`
 - 两边的人设、会话、历史、排队互相独立；Claude 模式下的 `/new` 只清空 Claude 的对话
-- 人设文件：`<项目目录>\claude-system-prompt.md`（修改后重启对应的常驻 CLI 生效）
+- 桌面「人设卡」里分别管理 Claude、Gemini 和第三方 MCP 的人设。已有卡片留在 Claude，仍写入 `claude-system-prompt.md`，重启 Claude 常驻进程后生效。Gemini 从下一条 QQ 回合读取自己的启用卡。第三方通过 MCP 连接指引和待处理消息读取自己的卡，已连接的客户端可重新连接以刷新指引。
 - 权限：与 Gemini 对齐，完整工具（命令行、读写文件、联网）、免确认执行，并加载 Claude Code 自己的 MCP/连接器以及 Antigravity 的 MCP（Obsidian、agentlimb、表情包 stickers、gemini-api-docs）；能发送本机任意文件、发进度消息，但只会发到当前聊天
 - 主人已硬编码在 `native\src\core.h` 的 `OWNER_OPENID` 里，Claude、`/stop`、`/model global` 只对主人生效（私聊、群聊都一样）
 - 可选配置（`.env`）：`CLAUDE_TIMEOUT_SEC=900`（默认 900 秒）、`CLAUDE_BIN=<claude.exe 路径>`
@@ -309,7 +315,7 @@ bot.example.com {
 - 不指定等级时一律用 **high**。
 - 指定等级的写法：`/model carbon low`、`/model carbon-low`、`/model claude-sonnet max`；也可以切模型并直接提问：`/model haiku low 帮我看看`。
 - `/effort <等级>`（也可以写 `/推理`、`/等级`）只改当前模型的推理等级。不带参数时会列出可选等级和按钮。中文写法也认：低 / 中 / 高 / 超高 / 最高。
-- Claude 的等级通过 Claude Code 的 `--effort` 传入。同一个 Claude 型号换等级会接着原来的对话继续。Gemini 换等级会开一个对应模型的新会话，并自动带上最近的聊天记录。
+- 两边用同一种方式启动：Claude 是 `claude --model <型号> --effort <等级>`，Gemini 是 `agy --model gemini-4-<型号> --effort <等级>`（agy 1.5.20 起支持 `--effort`，等级由 agy 自己校验）。同一个型号换等级都会接着原来的对话继续（每个聊天每个型号一个会话）；换型号时新会话会自动带上最近的聊天记录。
 - `/model sonnet`、`/model opus` 现在也是直连 Claude（同 `claude-sonnet`、`claude`），可以带等级，如 `/model sonnet low`。Antigravity 里的 Claude 改用 `/model agy-sonnet`、`/model agy-opus`。
 - 私聊菜单已更新：Gemini、Claude、推理等级三个子菜单；指令面板也加了 `/effort`。
 
@@ -321,7 +327,6 @@ bot.example.com {
 | /总结 | 总结群里最近的聊天要点 | 否 | 让当前模型根据群聊背景（需要群主打开"接收所有消息"）和聊天记录做总结 |
 | /翻译 | 翻译引用的消息或后面的文字 | 否 | 中文↔英文；没给内容也没引用时提示用法 |
 | /搜索 | 联网搜索并整理要点和来源 | 否 | 3 到 5 条要点加来源，链接用图文卡片发 |
-| /画图 | 按描述画图，仅限 Gemini 模型 | 否 | 只在 Gemini 模式下转给哈基米（Antigravity 的 generate_image）；Claude 模式下网关直接提示切到 Gemini |
 | /表情 | 根据聊天气氛发一张应景表情包 | 否 | 从表情包库里挑一张发出来 |
 | /提醒 | 定时提醒，例：10分钟后 开会 | 是 | 仅限机器人管理员，到点由网关发出 |
 | /模型 | 查看或切换 AI 模型和推理等级 | 是 | 仅限机器人管理员 |
@@ -346,15 +351,14 @@ bot.example.com {
 | /提醒 | 定时提醒，例：10分钟后 开会 | 到点由网关主动发消息 |
 | /翻译 | 翻译引用的消息或后面的文字 | 中文↔英文 |
 | /搜索 | 联网搜索并整理要点和来源 | 3 到 5 条要点加来源 |
-| /画图 | 按描述画图，仅限 Gemini 模型 | 同群聊：只在 Gemini 模式下可用 |
 
 - 私聊里还保留了输入框旁的菜单：Gemini、Claude、推理等级三个子菜单，外加状态、新对话、停止、撤回。
 - `/总结`、`/表情`、`/状态` 没放进面板，但直接打字也能用。
 - 两个面板都由 `.\QQBot.exe setup-menu` 管理，私聊用 `C2C_COMMANDS`，群聊用 `GROUP_COMMANDS`。用 `.\QQBot.exe setup-menu --apply` 重建，用 `--remove` 删除。
 
-- 画图只给 Gemini 用：Claude 启动时会用 `--disallowedTools mcp__blender__generate_image` 禁掉 Blender 里的画图工具，它的人设里也写明了自己不能画图，有人要画图时会请对方切到 Gemini。
+- 画图已停用（政策原因）：`/画图` 不在指令面板和 `/帮助` 里；手动输入时网关直接回复"画图功能已停用"，不会转给任何模型。
 
-## Gemini 与 Claude 功能对齐（第二轮，画图除外）
+## Gemini 与 Claude 功能对齐（第二轮）
 
 | 能力 | Gemini | Claude |
 |---|---|---|
@@ -363,7 +367,6 @@ bot.example.com {
 | 查看当前模型、推理等级、剩余回复次数 | `qq_bot_status` | 新增 `qq_status` |
 | 表情包：识别 `:表情名:`、发表情包、"收藏这张图" | 规则里有 | 人设里补全了同样的规则 |
 | 长时间没反应时提醒用户 | 新增：超过 `CLAUDE_TIMEOUT_SEC`（默认 900 秒）还没回复，会提示"好像卡住了"，并附「全部停止」按钮 | 原本就有：超时后报错 |
-| 画图 | ✅（Antigravity generate_image） | ❌ 按要求只给 Gemini |
 
 仍然无法对齐的（受平台限制，或出于安全考虑）：
 - 私聊流式输出：只有 Claude 有（Gemini 用工具回复，没有可流式显示的正文）。`/stop` 立即终止在 v1.6 改用 agy CLI 后两边都有了。

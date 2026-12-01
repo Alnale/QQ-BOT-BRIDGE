@@ -396,8 +396,8 @@ static Jv *set_model_result(const Jv *args) {
     jv_setb(o, "ok", false);
     jv_sets(o, "error",
             r.error ? r.error
-                    : tfmt("Unrecognized model \"%s\". Try \"claude-sonnet\", \"claude-sonnet-low\", \"claude-opus-max\", \"haiku\", or \"default\". "
-                           "Tiers: low/medium/high/xhigh/max; default high.",
+                    : tfmt("Unrecognized model \"%s\". Try \"neon\", \"carbon-low\", \"hydrogen-xhigh\", \"claude-sonnet\", \"claude-opus-max\", \"haiku\", or \"default\". "
+                           "Tiers: low/medium/high/xhigh (Carbon: up to high; Claude: up to max); default high.",
                            jv_get(args, "model") ? arg_str(args, "model") : "undefined"));
     jv_set(o, "availablePresets", model_presets());
     return tool_result(o, true);

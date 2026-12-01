@@ -248,8 +248,12 @@ const Config *config_load(void) {
 // models
 // ---------------------------------------------------------------------------------------------
 
-// Gemini families were removed (policy). Only direct Claude families are selectable now.
+// Gemini runs on the agy CLI the same way Claude runs on claude: --model <prefix> --effort <tier>.
+// Tiers are the ones `agy models` lists (Carbon stops at high).
 const Family FAMILIES[] = {
+    {"carbon", "gemini-4-carbon", "Gemini 4 Carbon", NULL, {"low", "medium", "high"}, {"c", "g4c", "gemini-carbon"}, "4 Carbon"},
+    {"neon", "gemini-4-neon", "Gemini 4 Neon", NULL, {"low", "medium", "high", "xhigh"}, {"n", "g4n", "gemini-neon"}, "4 Neon"},
+    {"hydrogen", "gemini-4-hydrogen", "Gemini 4 Hydrogen", NULL, {"low", "medium", "high", "xhigh"}, {"h", "g4h", "gemini-hydrogen"}, "4 Hydrogen"},
     {"claude-opus", "claude-code-opus", "Claude Opus 5.5 (直连)", "claude-opus-5-5", {"low", "medium", "high", "xhigh", "max"},
      {"claude", "cc", "opus", "opus5.5", "claude-opus-5.5", "5.5-opus", "claude-5.5-opus"}, "5.5 Opus"},
     {"claude-sonnet", "claude-code-sonnet", "Claude Sonnet 5.5 (直连)", "claude-sonnet-5-5", {"low", "medium", "high", "xhigh", "max"},
@@ -328,6 +332,19 @@ bool claude_model_info(const char *modelId, ClaudeModelInfo *out) {
   if (!parse_model_id(modelId, &p) || !p.fam->claude) return false;
   *out = (ClaudeModelInfo){p.fam->claude, p.tier, p.fam->prefix};
   return true;
+}
+
+bool agy_model_info(const char *modelId, ClaudeModelInfo *out) {
+  ParsedModel p;
+  if (!parse_model_id(modelId, &p) || p.fam->claude) return false;
+  *out = (ClaudeModelInfo){p.fam->prefix, p.tier, p.fam->prefix};
+  return true;
+}
+
+const char *model_session_key(const char *modelId) {
+  ParsedModel p;
+  if (parse_model_id(modelId, &p)) return p.fam->prefix;
+  return modelId && *modelId ? modelId : "default";
 }
 
 static char *plain_label(const Family *f) { return treplace(f->label, " (直连)", ""); }
@@ -569,8 +586,9 @@ static char *model_without_lock(const Jv *state, const Config *cfg, const char *
     Resolved r = resolve_model_input(cfg->agyModel);
     model = r.modelId ? r.modelId : cfg->agyModel;
   }
-  // Gemini was retired; a stale Gemini binding in state.json must not keep calling it.
-  if (model && _strnicmp(model, "gemini", 6) == 0) model = "claude-code-sonnet-high";
+  // A Gemini model agy no longer offers (Argon, Flash...) left in state.json falls back to the default.
+  ParsedModel pm;
+  if (model && _strnicmp(model, "gemini", 6) == 0 && !parse_model_id(model, &pm)) model = "claude-code-sonnet-high";
   if (cfg && cfg->agyMcpClient && str_eq(backend_of(model), "agy")) return client_model_id(cfg->agyMcpClient);
   return tdup(*model ? model : "claude-code-sonnet-high");
 }
@@ -678,7 +696,8 @@ static Jv *normalize_state(Jv *parsed) {
   for (size_t i = 0; i < parsed->len; i++) {
     const char *k = parsed->keys[i];
     if (str_eq(k, "gateway")) continue;
-    jv_set(s, k, jv_clone(parsed->items[i]));
+    jv_set(s, k, parsed->items[i]);
+    parsed->items[i] = NULL;
   }
   // These must be objects for the code that fills them.
   static const char *const objs[] = {"memberNicks", "msgIdxMap", "chats", "inbox"};
@@ -686,7 +705,10 @@ static Jv *normalize_state(Jv *parsed) {
     if (!jv_is(jv_get(s, objs[i]), JV_OBJ)) jv_set(s, objs[i], jv_obj());
   Jv *g = jv_get(s, "gateway");
   Jv *pg = jv_get(parsed, "gateway");
-  for (size_t i = 0; pg && pg->t == JV_OBJ && i < pg->len; i++) jv_set(g, pg->keys[i], jv_clone(pg->items[i]));
+  for (size_t i = 0; pg && pg->t == JV_OBJ && i < pg->len; i++) {
+    jv_set(g, pg->keys[i], pg->items[i]);
+    pg->items[i] = NULL;
+  }
   jv_free(parsed);
   return s;
 }
@@ -697,18 +719,28 @@ static Jv *normalize_state(Jv *parsed) {
 static Jv *g_stateCache;
 static int64_t g_stateCacheMtime = -1, g_stateCacheSize = -1;
 
-Jv *state_read(void) {
+static const Jv *state_cached(void) {
   char *f = state_file();
-  if (!file_exists(f)) return default_state();
+  if (!file_exists(f)) return NULL;
   int64_t mtime = file_mtime_ms(f), size = file_size(f);
-  if (g_stateCache && mtime == g_stateCacheMtime && size == g_stateCacheSize) return jv_clone(g_stateCache);
-  Jv *state = normalize_state(json_read_file(f));
-  if (!state) return default_state();
-  jv_free(g_stateCache);
-  g_stateCache = jv_clone(state);
-  g_stateCacheMtime = mtime;
-  g_stateCacheSize = size;
-  return state;
+  if (!g_stateCache || mtime != g_stateCacheMtime || size != g_stateCacheSize) {
+    Jv *state = normalize_state(json_read_file(f));
+    jv_free(g_stateCache);
+    g_stateCache = state;
+    g_stateCacheMtime = mtime;
+    g_stateCacheSize = size;
+  }
+  return g_stateCache;
+}
+
+Jv *state_read(void) {
+  const Jv *state = state_cached();
+  return state ? jv_clone(state) : default_state();
+}
+
+Jv *state_gateway_read(void) {
+  const Jv *state = state_cached();
+  return state ? jv_clone(jv_get(state, "gateway")) : default_gateway();
 }
 
 static FileLock *g_stateLock;
@@ -739,12 +771,15 @@ static int cmp_ts(const void *a, const void *b) {
 static void prune_by_age(Jv *obj, const char *tsKey, size_t keep, int64_t maxAgeMs) {
   if (!jv_is(obj, JV_OBJ) || !obj->len) return;
   size_t n = obj->len;
+  size_t mark = tmp_mark();
   KeyTs *list = talloc(n * sizeof *list);
-  for (size_t i = 0; i < n; i++) list[i] = (KeyTs){tdup(obj->keys[i]), jv_getn(obj->items[i], tsKey, 0)};
+  for (size_t i = 0; i < n; i++) list[i] = (KeyTs){obj->keys[i], jv_getn(obj->items[i], tsKey, 0)};
   qsort(list, n, sizeof *list, cmp_ts); // qsort is not stable; ties are equally old, either order is fine
   int64_t now = now_ms();
+  // Deleting a key leaves the other key allocations intact.
   for (size_t i = 0; i < n; i++)
     if ((n > keep && i < n - keep) || now - list[i].ts > maxAgeMs) jv_del(obj, list[i].key);
+  tmp_release(mark);
 }
 
 // Drops the oldest inserted members of an object once it grows past `cap` (JSON objects keep
@@ -765,9 +800,10 @@ bool state_commit(Jv *s) {
   bool saved = json_write_atomic(state_file(), s);
   if (saved) {
     jv_free(g_stateCache);
-    g_stateCache = jv_clone(s);
+    g_stateCache = s;
     g_stateCacheMtime = file_mtime_ms(state_file());
     g_stateCacheSize = file_size(state_file());
+    s = NULL;
   }
   state_abort(s);
   return saved;
@@ -1677,7 +1713,7 @@ static void record_reply_context(const char *chatKey, ReplyContext context, cons
     bool isText = media == NULL;
     append_chat_history(state, chatKey, "assistant", sender, text, media, NULL);
     const char *model = jv_gets(chat, "conversationModel", NULL);
-    Jv *warm = model ? jv_get(jv_get(chat, "conversationsByModel"), model) : NULL;
+    Jv *warm = model ? jv_get(jv_get(chat, "conversationsByModel"), model_session_key(model)) : NULL;
     if (warm && isText) jv_setn(warm, "lastSyncedSeq", jv_getn(chat, "historySeq", 0));
     state_commit(state);
   } else {

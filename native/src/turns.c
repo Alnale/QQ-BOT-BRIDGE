@@ -3,6 +3,7 @@
 #include "backend.h"
 #include "claude.h"
 #include "fsx.h"
+#include "personas.h"
 #include "rt.h"
 #include "sessions.h"
 #include <math.h>
@@ -110,7 +111,11 @@ static CliResult gemini_attempt(const Turn *t, GeminiCtx *g, const char *convId,
   state_commit(s);
   PromptParts pp = {.type = t->type, .senderLabel = t->senderLabel, .senderRole = t->senderRole, .text = t->text, .localMedia = t->localMedia,
                     .quotedMessage = t->quotedMessage, .history = carry, .groupContext = t->groupContext};
-  char *prompt = tfmt("[QQ_BRIDGE_MESSAGE] chat_key=%s msg_id=%s\n%s", t->chatKey, t->msgId, build_claude_prompt(&pp));
+  Jv *card = persona_active(PERSONA_GEMINI);
+  const char *text = jv_gets(card, "text", "");
+  const char *persona = *text ? tfmt("[Gemini 人设]\n%s\n[人设结束]\n\n", text) : "";
+  char *prompt = tfmt("[QQ_BRIDGE_MESSAGE] chat_key=%s msg_id=%s\n%s%s", t->chatKey, t->msgId, persona, build_claude_prompt(&pp));
+  jv_free(card);
   log_line("INFO",
            convId ? tfmt("Routing %s -> Gemini conversation %s (%s, carryover=%zu)", t->chatKey, convId, g->modelKey, carry->len)
                   : tfmt("Starting a new Gemini conversation for %s (%s, carryover=%zu)", t->chatKey, g->modelKey, carry->len),
@@ -125,17 +130,20 @@ void gemini_run_turn(const Turn *t) {
   Jv *st = state_read();
   Jv *chat = jv_get(jv_get(st, "chats"), t->chatKey);
   if (jv_geti(chat, "contextEpoch", 0) != t->contextEpoch) { jv_free(st); return; }
-  const char *modelKey = t->model && *t->model ? t->model : "default";
+  // One agy conversation per family (like Claude's sessions), so /effort carries on the same one.
+  const char *modelKey = model_session_key(t->model);
   // A legacy single conversationId counts as the warm conversation of its model.
   Jv *byModel = jv_is(jv_get(chat, "conversationsByModel"), JV_OBJ) ? jv_clone(jv_get(chat, "conversationsByModel")) : jv_obj();
   const char *legacy = jv_gets(chat, "conversationId", NULL), *legacyModel = jv_gets(chat, "conversationModel", NULL);
-  if (legacy && *legacy && legacyModel && *legacyModel && !jv_truthy(jv_get(byModel, legacyModel))) {
+  if (legacy && *legacy && legacyModel && *legacyModel && !jv_truthy(jv_get(byModel, model_session_key(legacyModel)))) {
     Jv *e = jv_obj();
     jv_sets(e, "convId", legacy);
     jv_setn(e, "lastSyncedSeq", fmax(0, t->currentUserSeq - 1));
-    jv_set(byModel, legacyModel, e);
+    jv_set(byModel, model_session_key(legacyModel), e);
   }
   Jv *warm = jv_get(byModel, modelKey);
+  // Saved before conversations were per family: keyed by the full "<family>-<tier>" id.
+  if (!warm && t->model) warm = jv_get(byModel, t->model);
   const char *warmConv = jv_gets(warm, "convId", NULL);
   double warmSynced = jv_getn(warm, "lastSyncedSeq", 0);
   Jv *prior = jv_arr();

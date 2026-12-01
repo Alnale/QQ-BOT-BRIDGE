@@ -346,9 +346,16 @@ static void put_cp(Buf *b, unsigned cp) {
 
 static char *parse_str(Rd *r) {
   if (r->p >= r->end || *r->p != '"') return NULL;
-  r->p++;
+  const char *start = ++r->p;
+  while (r->p < r->end && *r->p != '"' && *r->p != '\\') r->p++;
+  if (r->p == r->end) return NULL;
+  size_t prefix = (size_t)(r->p - start);
+  if (*r->p == '"') {
+    r->p++;
+    return xstrndup(start, prefix);
+  }
   Buf b = {0};
-  buf_reserve(&b, 16);
+  buf_put(&b, start, prefix);
   while (r->p < r->end && *r->p != '"') {
     const char *run = r->p;
     while (r->p < r->end && *r->p != '"' && *r->p != '\\') r->p++;

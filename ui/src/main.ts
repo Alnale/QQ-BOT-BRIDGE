@@ -12,7 +12,9 @@ import { initSettings } from './settings.ts';
 import type { GatewayLine, LogEntry, Overview, Session } from './types.ts';
 import { $, confirmDialog, h, load, save, toast } from './util.ts';
 import { initCaret } from './caret.ts';
-import { cut, initMotion, movePlayhead, setIris } from './motion.ts';
+import { cut, initMotion, moveLens, setMark } from './motion.ts';
+import { initGlassLight, liquid } from './glass.ts';
+import { auroraPage, initAurora } from './aurora.ts';
 
 const PAGES: Page[] = ['sessions', 'chats', 'clients', 'settings', 'library', 'personas'];
 
@@ -27,7 +29,7 @@ function renderHeader(): void {
   detail.textContent = '';
   if (!s) return;
   $('app').dataset.state = s.state;
-  setIris(s.state);
+  setMark(s.state, s.botName || 'QQ Bot');
   const states: Record<string, [string, string]> = {
     online: ['green', '已连接 QQ'],
     listening: ['amber', 'Webhook 已监听，等待 QQ 事件'],
@@ -39,7 +41,7 @@ function renderHeader(): void {
   const [cls, label] = states[s.state] ?? ['', s.state];
   dot.className = `dot ${cls}`;
   text.textContent = label;
-  if (s.state === 'online') detail.textContent = `${s.botName ? `${s.botName} · ` : ''}网关 ${s.version}`;
+  if (s.state === 'online') detail.textContent = `网关 ${s.version}`;
   else if (s.state === 'error' && s.lastError) (detail.textContent = s.lastError), detail.classList.add('error');
   else if (s.state === 'stopped' && s.startError) (detail.textContent = s.startError), detail.classList.add('error');
   detail.title = detail.textContent;
@@ -66,13 +68,15 @@ function showPage(p: Page): void {
   const from = shown;
   shown = p;
   app.page = p;
+  $('app').dataset.page = p; // the light behind the glass moves with the page
+  auroraPage(p);
   save('page', p);
   // Clicking the page already shown only refreshes it; anything else is a cut.
   if (from !== p) {
     cut($('pages'), from ? $(`page-${from}`) : null, $(`page-${p}`), from ? PAGES.indexOf(p) - PAGES.indexOf(from) : 1);
     for (const b of $('nav').querySelectorAll<HTMLButtonElement>('button')) {
       b.classList.toggle('active', b.dataset.page === p);
-      if (b.dataset.page === p) movePlayhead($('nav'), b, !from);
+      if (b.dataset.page === p) moveLens($('nav'), b, !from);
     }
   }
   if (p === 'sessions') void refreshSessions();
@@ -96,15 +100,16 @@ function renderStatus(): void {
   const alive = app.sessions.filter((s) => s.state !== 'exited').length;
   const busy = app.sessions.some((s) => s.state === 'busy');
   const online = (app.overview?.clients ?? []).filter((c) => c.online).length;
-  const parts = inHost
+  // Printed along the edge like the markings on a film strip: a figure, then what it counts.
+  const parts: [string, string][] = inHost
     ? [
-        `常驻进程 ${alive} / ${settings?.maxResident ?? '—'}${busy ? '，有进程在运行' : ''}`,
-        `空闲 ${settings?.idleMinutes ?? '—'} 分钟后回收`,
-        `MCP 客户端在线 ${online}`,
-        app.host ? `网关 ${app.host.version}` : '正在连接网关…',
+        [`${alive}/${settings?.maxResident ?? '—'}`, busy ? '常驻进程，有进程在运行' : '常驻进程'],
+        [String(settings?.idleMinutes ?? '—'), '分钟空闲后回收'],
+        [String(online), 'MCP 客户端在线'],
+        app.host ? [app.host.version, '网关版本'] : ['', '正在连接网关…'],
       ]
-    : ['这个页面要在 QQBot.exe 里打开'];
-  $('statusbar').replaceChildren(...parts.map((p) => h('span', null, p)));
+    : [['', '这个页面要在 QQBot.exe 里打开']];
+  $('statusbar').replaceChildren(...parts.map(([figure, label]) => h('span', { class: busy && label.includes('运行') ? 'live' : '' }, figure ? h('b', null, figure) : null, label)));
 }
 
 // ---- live data ----
@@ -147,7 +152,11 @@ function onLiveEvent(event: string, data: unknown): void {
 function main(): void {
   initMotion();
   initCaret();
-  setIris('busy');
+  initGlassLight();
+  initAurora(document.querySelector<HTMLElement>('.aurora')!);
+  liquid(document.querySelector<HTMLElement>('.top')!, { bevel: 26, scale: 58 });
+  liquid($('toast'), { bevel: 18, scale: 40 });
+  setMark('busy', 'QQ Bot');
   setPageSwitcher(showPage);
   initSessions($('page-sessions'));
   initChats($('page-chats'));
@@ -171,10 +180,11 @@ function main(): void {
   document.addEventListener('contextmenu', (e) => {
     if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
   });
-  window.addEventListener('resize', () => {
+  // the lens follows the tab when the bar re-flows (narrow windows put the tabs on their own row)
+  new ResizeObserver(() => {
     const active = $('nav').querySelector<HTMLButtonElement>('button.active');
-    if (active) movePlayhead($('nav'), active, true);
-  });
+    if (active) moveLens($('nav'), active, true);
+  }).observe($('nav'));
   document.addEventListener('dragover', (e) => e.preventDefault());
   document.addEventListener('drop', (e) => e.preventDefault());
 

@@ -6,7 +6,7 @@
 #include "base.h"
 #include "jv.h"
 
-#define GATEWAY_VERSION "v1.8"
+#define GATEWAY_VERSION "v2.0"
 #define OWNER_OPENID "D46A24819925CA0DF842F572358C8120"   // the owner's openid
 #define PASSIVE_REPLY_LIMIT 4
 #define PASSIVE_WINDOW_MS (60LL * 60 * 1000)
@@ -91,12 +91,16 @@ typedef struct {
   const char *apiModel, *effort, *sessionKey;
 } ClaudeModelInfo;
 bool claude_model_info(const char *modelId, ClaudeModelInfo *out);
+bool agy_model_info(const char *modelId, ClaudeModelInfo *out);    // Gemini families: apiModel = family id for agy --model
+// The key of a chat's conversation for this model: one per family, so a tier change continues it.
+const char *model_session_key(const char *modelId);
 
 // ---- state.json ----
 Jv *state_read(void);                            // with defaults filled in; caller frees
+Jv *state_gateway_read(void);                    // only the gateway status; caller frees
 Jv *state_begin(void);                           // NULL on storage error; no yielding after opening until commit/abort
 #define STATE_SAVE_ERROR "本地状态保存失败，请稍后重试。"
-bool state_commit(Jv *state);                    // prunes old inbox / msgIdxMap entries, writes, unlocks, frees
+bool state_commit(Jv *state);                    // prunes, writes, unlocks and consumes the state
 void state_abort(Jv *state);                     // unlocks and frees without writing
 char *effective_model(const Jv *state, const Config *cfg, const char *chatKey);   // getEffectiveModel
 char *effective_model_base(const Jv *state, const Config *cfg, const char *chatKey); // same, ignoring a temporary MCP client lock

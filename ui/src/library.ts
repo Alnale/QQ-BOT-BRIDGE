@@ -24,7 +24,7 @@ const revision = (item: Entry) => item.revision ?? 0;
 const metadata = (item: Entry) => {
   const size = item.bytes >= 1024 ** 2 ? (item.bytes / 1024 ** 2).toFixed(1) + ' MiB'
     : item.bytes >= 1024 ? (item.bytes / 1024).toFixed(1) + ' KiB' : item.bytes + ' 字节';
-  return [item.extension?.toUpperCase(), size, fmtWhen(item.updated_at ?? Number(item.id.slice(0, 13)))].filter(Boolean).join(' · ');
+  return [item.extension?.toUpperCase(), size, fmtWhen(item.updated_at ?? Number(item.id.slice(0, 13)))].filter(Boolean).map((part) => h('span', null, part));
 };
 
 export function initLibrary(root: HTMLElement): void {
@@ -123,7 +123,7 @@ export function initLibrary(root: HTMLElement): void {
         'data-id': item.id, type: 'button', onclick: () => void select(item.id),
       },
         h('span', { class: 'library-row-name', title: item.name }, item.name),
-        h('span', { class: 'library-meta' }, metadata(item)),
+        h('span', { class: 'library-meta' }, ...metadata(item)),
       ),
     ));
     if (focusId) [...rowList.querySelectorAll('button')].find((row) => row.dataset.id === focusId)?.focus({ preventScroll: true });
@@ -243,7 +243,7 @@ export function initLibrary(root: HTMLElement): void {
     }
     detail.replaceChildren(
       h('div', { class: 'library-item-head' },
-        h('div', { class: 'library-item-title' }, h('h2', { class: 'selectable' }, item.name), h('div', { class: 'library-meta' }, metadata(item))),
+        h('div', { class: 'library-item-title' }, h('h2', { class: 'selectable' }, item.name), h('div', { class: 'library-meta' }, ...metadata(item))),
         actions,
       ),
       box,

@@ -22,6 +22,7 @@
 #include "library.h"
 #include "mcp.h"
 #include "rt.h"
+#include "update.h"
 #include <ole2.h>
 #include <dwmapi.h>
 #include <math.h>
@@ -186,6 +187,7 @@ static void boot_task(void *unused) {
     notify_ui("机器人没有启动", why);
   }
   gateway_boot();
+  update_boot();
   g_booted = true;
   watch_task(NULL);
 }
@@ -201,7 +203,10 @@ static void api_task(void *p) {
   PageReq *r = p;
   wait_booted();
   Jv *out;
-  int status = console_call(jv_gets(r->msg, "method", "GET"), jv_gets(r->msg, "path", ""), jv_get(r->msg, "body"), &out);
+  const char *path = jv_gets(r->msg, "path", "");
+  const Jv *body = jv_get(r->msg, "body");
+  int status = str_eq(path, "/api/update") ? update_request(body, &out)
+                                           : console_call(jv_gets(r->msg, "method", "GET"), path, body, &out);
   reply(r->gen, jv_take(r->msg, "id"), status, out);
   jv_free(r->msg);
   free(r);
@@ -303,6 +308,7 @@ static void exit_task(void *unused) {
   InterlockedExchange(&g_exiting, 1);
   wait_booted();
   gateway_bot_stop();
+  update_prepare_exit();
   PostMessageW(g_main, WM_HOST_QUIT, 0, 0);
 }
 

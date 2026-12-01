@@ -7,6 +7,7 @@
 #include "jv.h"
 #include "net.h"
 #include "rt.h"
+#include "update.h"
 #include <fcntl.h>
 #include <io.h>
 #include <shellapi.h>
@@ -43,6 +44,24 @@ static char *read_stdin(size_t *len) {
 
 // Developer checks driven by tests\unit (not for users).
 static int dev_main(int argc, char **argv) {
+  if (argc == 1 && str_eq(argv[0], "update-release")) {
+    size_t n;
+    char *text = read_stdin(&n);
+    Jv *release = jv_parsen(text, n), *manifest, *out = jv_obj();
+    jv_sets(out, "status", update_select(release, &manifest));
+    jv_set(out, "manifest", manifest);
+    char *response = jv_stringify(out, 0);
+    puts(response);
+    free(response);
+    free(text);
+    jv_free(out);
+    jv_free(release);
+    return 0;
+  }
+  if (argc == 1 && str_eq(argv[0], "update-exit")) {
+    update_prepare_exit();
+    return 0;
+  }
   if (argc >= 1 && strcmp(argv[0], "json") == 0) {
     // stdin: one JSON document; stdout: JSON.stringify(JSON.parse(doc), null, indent)
     size_t n;
@@ -80,6 +99,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show) {
   const char *cmd = argcW > 1 ? argv[1] : "";
 
   rt_init();
+  if (argcW == 3 && str_eq(cmd, "--apply-update")) return update_apply(argv[2]);
   fsx_init();
   net_init();
 

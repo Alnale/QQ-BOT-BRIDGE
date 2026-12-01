@@ -2,6 +2,7 @@
 #include "backend.h"
 #include "actions.h"
 #include "fsx.h"
+#include "personas.h"
 #include "rt.h"
 #include "tools.h"
 #include <fcntl.h>
@@ -337,6 +338,11 @@ static bool is_interactive_bridge(const RpcCtx *ctx) {
   return str_eq(ctx->session->name, config_load()->agyMcpClient) || mcp_bridge_online(ctx->session->name);
 }
 
+static PersonaTarget client_persona_target(const Session *session, const Config *cfg) {
+  const char *gemini = cfg->agyMcpClient ? cfg->agyMcpClient : "agy";
+  return str_eq(session->name, gemini) ? PERSONA_GEMINI : PERSONA_THIRD_PARTY;
+}
+
 // The response to one message, or NULL for a notification.
 static Jv *rpc_handle(const Jv *msg, RpcCtx *ctx) {
   Jv *id = jv_get(msg, "id");
@@ -363,6 +369,13 @@ static Jv *rpc_handle(const Jv *msg, RpcCtx *ctx) {
     if (is_interactive_bridge(ctx)) {
       jv_sets(r, "instructions", "QQ inbox for an interactive Antigravity session or any stdio MCP bridge. On the user's request, use qq_bot_list_chats and qq_bot_get_message to inspect the selected QQ message. Send a reply with its chat_key and msg_id only when the user asks. A chat is yours when effectiveModel is client:<your name> or takenOverBy is your name; baseModel is only what it would use without you, so ignore it and reply normally. To take over a chat temporarily, call qq_claim_chat with its chat_key and, optionally, the model name you are using; incoming messages then wait in the inbox, and qq_release_chat hands the chat back. Sending through qq_bot_reply / qq_bot_send_media / qq_bot_send_card also takes the chat over automatically, so pass model to label it. For a new topic in a private chat, omit msg_id (and optionally set is_wakeup: true) to send an active message instead of a passive reply. Media library tools are available for user-directed tasks.");
     } else if (ctx->hub) jv_sets(r, "instructions", tools_instructions());
+    Jv *card = persona_active(client_persona_target(ctx->session, config_load()));
+    const char *persona = jv_gets(card, "text", "");
+    if (*persona) {
+      const char *instructions = jv_gets(r, "instructions", "");
+      jv_sets(r, "instructions", tfmt("%s\n\nPersona for this client's QQ replies:\n%s", instructions, persona));
+    }
+    jv_free(card);
     return rpc_reply(id, r);
   }
   if (str_eq(method, "ping")) return rpc_reply(id, jv_obj());
@@ -501,6 +514,10 @@ static Jv *call_client_tool(const char *name, const Jv *args, RpcCtx *ctx) {
     jv_setn(o, "count", (double)messages->len);
     size_t n = messages->len;
     jv_set(o, "messages", messages);
+    if (n) {
+      Jv *card = persona_active(client_persona_target(ctx->session, cfg));
+      if (card) jv_set(o, "persona", card);
+    }
     if (!n) jv_sets(o, "note", "No new messages. Call qq_wait_messages again to keep listening.");
     return tool_result(o, false);
   }

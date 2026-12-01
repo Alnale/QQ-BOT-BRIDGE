@@ -76,10 +76,6 @@ export const freePort = () =>
 
 export const EXE = path.resolve(ROOT, process.env.QQBOT_GATEWAY === 'c' ? 'QQBot.exe' : process.env.QQBOT_GATEWAY || 'native/out/QQBot.exe');
 
-export function baseline(name: string) {
-  return JSON.parse(fs.readFileSync(path.join(FIXTURES, name + '.json'), 'utf8'));
-}
-
 export class Harness {
   readonly which: string;
   constructor(which = EXE) {

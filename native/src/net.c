@@ -336,11 +336,11 @@ char *url_encode(const char *s) {
   return buf_take(&b);
 }
 
-// Reads until the buffer holds at least `want` bytes or the peer stops. Yields.
-static bool recv_more(SOCKET s, Buf *b) {
+// Appends up to `remaining` bytes and yields while waiting for the socket.
+static bool recv_more(SOCKET s, Buf *b, size_t remaining) {
   char tmp[8192];
   rt_yield_begin();
-  int n = recv(s, tmp, sizeof tmp, 0);
+  int n = recv(s, tmp, (int)(remaining < sizeof tmp ? remaining : sizeof tmp), 0);
   rt_yield_end();
   if (n <= 0) return false;
   buf_put(b, tmp, (size_t)n);
@@ -368,7 +368,7 @@ static bool read_request(SOCKET s, HttpIn *req) {
   Buf b = {0};
   char *end = NULL;
   while (!(end = b.p ? strstr(b.p, "\r\n\r\n") : NULL)) {
-    if (b.len > 64 * 1024 || !recv_more(s, &b)) {
+    if (b.len > 64 * 1024 || !recv_more(s, &b, 8192)) {
       buf_free(&b);
       return false;
     }
@@ -418,25 +418,35 @@ static bool read_request(SOCKET s, HttpIn *req) {
   if (te) {
     Buf raw = {0};
     buf_put(&raw, b.p + headLen, have);
+    buf_free(&b);
     size_t pos = 0;
     for (;;) {
       char *crlf;
       while (!(crlf = raw.p ? strstr(raw.p + pos, "\r\n") : NULL))
-        if (raw.len - pos > 8192 || !recv_more(s, &raw)) goto bad_chunk;
+        if (raw.len - pos > 8192 || !recv_more(s, &raw, 8192)) goto bad_chunk;
       size_t digits = strspn(raw.p + pos, "0123456789abcdefABCDEF");
       size_t lineLen = (size_t)(crlf - (raw.p + pos));
       if (!digits || digits > lineLen || lineLen > 8192 ||
           (digits != lineLen && raw.p[pos + digits] != ';')) goto bad_chunk;
       unsigned long long chunk = _strtoui64(raw.p + pos, NULL, 16);
       if (chunk > limit - body.len) goto bad_chunk;
-      size_t size = (size_t)chunk;
-      size_t dataAt = (size_t)(crlf - raw.p) + 2;
-      while (raw.len < dataAt + size + 2)
-        if (!recv_more(s, &raw)) goto bad_chunk;
-      if (memcmp(raw.p + dataAt + size, "\r\n", 2)) goto bad_chunk;
-      if (!size) break;
-      buf_put(&body, raw.p + dataAt, size);
-      pos = dataAt + size + 2;
+      pos = (size_t)(crlf - raw.p) + 2;
+      // Consume each chunk as it arrives so raw never holds the full chunk payload.
+      for (size_t left = (size_t)chunk; left;) {
+        if (pos == raw.len) {
+          raw.len = pos = 0;
+          if (!recv_more(s, &raw, 8192)) goto bad_chunk;
+        }
+        size_t n = raw.len - pos < left ? raw.len - pos : left;
+        buf_put(&body, raw.p + pos, n);
+        pos += n;
+        left -= n;
+      }
+      while (raw.len - pos < 2)
+        if (!recv_more(s, &raw, 2 - (raw.len - pos))) goto bad_chunk;
+      if (memcmp(raw.p + pos, "\r\n", 2)) goto bad_chunk;
+      if (!chunk) break;
+      pos += 2;
       if (pos > 65536) {
         memmove(raw.p, raw.p + pos, raw.len - pos);
         raw.len -= pos;
@@ -449,7 +459,6 @@ static bool read_request(SOCKET s, HttpIn *req) {
   bad_chunk:
     buf_free(&raw);
     buf_free(&body);
-    buf_free(&b);
     return false;
   }
   unsigned long long declared = cl ? _strtoui64(cl, NULL, 10) : 0;
@@ -459,20 +468,16 @@ static bool read_request(SOCKET s, HttpIn *req) {
     return false;
   }
   buf_put(&body, b.p + headLen, have < want ? have : want);
+  buf_free(&b);
   while (body.len < want) {
-    Buf more = {0};
-    if (!recv_more(s, &more)) {
+    if (!recv_more(s, &body, want - body.len)) {
       buf_free(&body);
-      buf_free(&b);
       return false;
     }
-    buf_put(&body, more.p, more.len < want - body.len ? more.len : want - body.len);
-    buf_free(&more);
   }
 have_body:
   req->bodyLen = body.len;
   req->body = buf_take(&body);
-  buf_free(&b);
   return true;
 }
 
@@ -503,8 +508,12 @@ void http_respond(HttpIn *req, int status, const char *contentType, const char *
   buf_printf(&b, "Content-Length: %zu\r\nConnection: close\r\n", len);
   buf_puts(&b, extraHeaders);
   buf_puts(&b, "\r\n");
-  buf_put(&b, body, len);
-  send_all(req->sock, b.p, b.len);
+  if (len <= 4096) {
+    buf_put(&b, body, len);
+    send_all(req->sock, b.p, b.len);
+  } else if (send_all(req->sock, b.p, b.len)) {
+    send_all(req->sock, body, len);
+  }
   buf_free(&b);
 }
 

@@ -22,6 +22,7 @@ bool dir_exists(const char *path);
 void mkdirs(const char *path);               // like mkdir -p
 char *file_read(const char *path, size_t *len);     // NULL when missing or unreadable
 bool file_write(const char *path, const void *data, size_t n);
+bool file_write_atomic(const char *path, const void *data, size_t n);
 bool file_append(const char *path, const char *text);
 bool file_remove(const char *path);
 int64_t file_size(const char *path);         // -1 when missing

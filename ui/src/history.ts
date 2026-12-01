@@ -1,6 +1,6 @@
 import { api, post } from './bridge.ts';
 import { $, h } from './util.ts';
-import { initMotion } from './motion.ts';
+import { EASE_OUT, initMotion, reduced } from './motion.ts';
 
 initMotion();
 
@@ -36,12 +36,63 @@ let lastMessage: number | undefined;
 
 function renderArchives(): void {
   active.setAttribute('aria-current', String(section === null));
-  archivesNode.replaceChildren(...archiveRows.map((row) =>
-    h('button', { type: 'button', 'aria-current': String(row.epoch === section), onclick: () => switchSection(row.epoch) },
-      date(row.lastAt), h('small', null, String(row.count) + ' 条消息')),
-  ));
+  archivesNode.replaceChildren(...archiveRows.map((row) => {
+    const remove = h('button', {
+      type: 'button', class: 'archive-delete', title: '删除这个归档', 'aria-label': '删除这个归档',
+      onclick: () => void deleteArchive(row, remove),
+    }, '删除');
+    return h('div', { class: 'archive-row', 'data-epoch': String(row.epoch) },
+      h('button', { type: 'button', class: 'archive-open', 'aria-current': String(row.epoch === section), onclick: () => switchSection(row.epoch) },
+        date(row.lastAt), h('small', null, String(row.count) + ' 条消息')),
+      remove);
+  }));
   if (!archiveRows.length) archivesNode.append(h('p', {class: 'archive-empty'}, '暂无归档'));
   olderArchives.hidden = nextArchive === undefined;
+}
+
+// Two presses: the first arms the button ("确认删除") for a few seconds, the second deletes. No
+// dialog in this window, and an accidental single click never loses an archive.
+const armed = new WeakMap<HTMLButtonElement, number>();
+async function deleteArchive(row: Archive, button: HTMLButtonElement): Promise<void> {
+  if (!armed.has(button)) {
+    button.classList.add('armed');
+    button.textContent = '确认删除';
+    armed.set(button, window.setTimeout(() => {
+      armed.delete(button);
+      button.classList.remove('armed');
+      button.textContent = '删除';
+    }, 3000));
+    return;
+  }
+  clearTimeout(armed.get(button));
+  armed.delete(button);
+  button.disabled = true;
+  button.textContent = '正在删除…';
+  const r = await api<{ ok?: boolean; error?: string }>('/api/context', { action: 'delete', epoch: row.epoch });
+  if (r.status !== 200 && r.status !== 404) {
+    button.disabled = false;
+    button.classList.remove('armed');
+    button.textContent = '删除';
+    status.hidden = false;
+    status.textContent = r.body?.error ?? '删除归档失败';
+    return;
+  }
+  const el = button.closest<HTMLElement>('.archive-row');
+  const gone = () => {
+    archiveRows = archiveRows.filter((a) => a.epoch !== row.epoch);
+    if (section === row.epoch) switchSection(null);
+    else renderArchives();
+  };
+  if (!el || reduced.matches) return gone();
+  // The row folds away out of a blur before the list closes the gap.
+  el.style.overflow = 'hidden';
+  el.animate(
+    [
+      { height: `${el.offsetHeight}px`, opacity: 1, filter: 'blur(0)', transform: 'none' },
+      { height: '0px', opacity: 0, filter: 'blur(8px)', transform: 'translateX(-12px)', marginBottom: '0px' },
+    ],
+    { duration: 380, easing: EASE_OUT, fill: 'forwards' },
+  ).onfinish = gone;
 }
 
 const attachmentLabels = {image: '图片', video: '视频', audio: '音频', file: '文件'};

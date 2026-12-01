@@ -1,5 +1,5 @@
 // 设置: how long resident processes stay, how many at once, starting with Windows, the data folder.
-import { api, post } from './bridge.ts';
+import { api, inHost, post } from './bridge.ts';
 import { app, on, refreshOverview } from './app.ts';
 import { confirmDialog, h } from './util.ts';
 
@@ -10,6 +10,14 @@ const saveMsg = h('span', { class: 'msg' });
 const autostart = h('input', { type: 'checkbox', onchange: () => post({ kind: 'autostart', on: autostart.checked }) });
 const dataPath = h('div', { class: 'path' });
 let edited = false; // the fields hold what someone typed and has not saved yet
+
+type UpdateState = { version: string; state: string; automatic: boolean; pendingVersion?: string; error?: string };
+const updateText = h('span', { class: 'msg', role: 'status' });
+const updateVersion = h('p', { class: 'note' });
+const updateCheck = h('button', { disabled: true, onclick: () => updateAction({ action: 'check' }) }, '检查并下载更新');
+const updateAutomatic = h('input', { type: 'checkbox', disabled: true, onchange: () => updateAction({ action: 'settings', automatic: updateAutomatic.checked }) });
+let updatePoll = 0;
+let updateRequest = 0;
 
 interface Credentials {
   appId?: string;
@@ -38,7 +46,7 @@ export function initSettings(root: HTMLElement): void {
         { class: 'settings' },
         h(
           'section',
-          { class: 'card' },
+          null,
           h('h2', null, 'APPID 接入凭证'),
           h('div', { class: 'field' }, h('label', null, 'AppID'), credAppId, h('button', { onclick: () => copyAppId() }, '复制')),
           h('div', { class: 'field' }, h('label', null, 'AppSecret'), credSecret, btnReveal),
@@ -48,7 +56,7 @@ export function initSettings(root: HTMLElement): void {
         ),
         h(
           'section',
-          { class: 'card' },
+          null,
           h('h2', null, '常驻进程'),
           h('div', { class: 'field' }, h('label', null, '空闲多少分钟后关闭常驻进程'), idle, h('span', { class: 'unit' }, '分钟')),
           h('div', { class: 'field' }, h('label', null, '最多同时常驻几个进程'), max, h('span', { class: 'unit' }, '个')),
@@ -61,14 +69,23 @@ export function initSettings(root: HTMLElement): void {
         ),
         h(
           'section',
-          { class: 'card' },
+          null,
           h('h2', null, '启动'),
           h('label', { class: 'check' }, autostart, '登录 Windows 时自动启动 QQ Bot（托盘运行，并启动机器人）'),
           h('p', { class: 'note' }, '关闭窗口时 QQ Bot 留在托盘里继续运行。退出程序时机器人也会停止。'),
         ),
         h(
           'section',
-          { class: 'card' },
+          null,
+          h('h2', null, '软件更新'),
+          updateVersion,
+          h('label', { class: 'check' }, updateAutomatic, '自动检查并下载 GitHub 正式版'),
+          h('div', { class: 'row-buttons' }, updateCheck, updateText),
+          h('p', { class: 'note' }, '下载完成后，会在正常退出 QQ Bot 时安装。下次打开即使用新版本。'),
+        ),
+        h(
+          'section',
+          null,
           h('h2', null, '数据'),
           h(
             'div',
@@ -88,12 +105,45 @@ export function initSettings(root: HTMLElement): void {
     input.addEventListener('input', () => (edited = true));
   }
   on('overview', fill);
+  on('page', () => {
+    clearTimeout(updatePoll);
+    if (app.page === 'settings' && inHost) void updateAction();
+  });
   on('host', () => {
     autostart.checked = !!app.host?.autostart;
     dataPath.textContent = app.host?.dataDir ? `数据文件夹：${app.host.dataDir}` : '';
   });
   fill();
   void loadCredentials();
+}
+
+async function updateAction(body?: { action: string; automatic?: boolean }): Promise<void> {
+  clearTimeout(updatePoll);
+  const request = ++updateRequest;
+  if (body) updateCheck.disabled = updateAutomatic.disabled = true;
+  const response = await api<UpdateState>('/api/update', body);
+  if (request !== updateRequest) return;
+  const state = response.body;
+  if (response.status !== 200 || !state) {
+    updateText.textContent = state?.error ?? '无法读取更新状态';
+    updateCheck.disabled = updateAutomatic.disabled = false;
+    return;
+  }
+  updateVersion.textContent = `当前版本 ${state.version}`;
+  const messages: Record<string, string> = {
+    idle: '等待检查', checking: '正在检查 GitHub Releases…', downloading: '正在下载并校验…', current: '已是最新正式版',
+    unpublished: '仓库还没有发布正式版', unsupported: '该发布的版本标签不符合 v主版本.次版本.修订号',
+    'missing-asset': '最新发布缺少带 SHA-256 的 Windows x64 程序', unavailable: '暂时无法读取 GitHub Releases',
+    'rate-limited': 'GitHub 暂时限制了请求频率，请稍后再检查',
+    'download-failed': '下载或校验失败，可重新检查', 'install-failed': '上次未能替换程序，正常退出时会再试',
+    'unsupported-location': '当前构建位置不支持自更新', ready: `${state.pendingVersion ?? '新版本'} 已准备好，退出时安装`,
+  };
+  updateText.textContent = messages[state.state] ?? '等待检查';
+  const busy = state.state === 'checking' || state.state === 'downloading';
+  updateAutomatic.checked = state.automatic;
+  updateAutomatic.disabled = state.state === 'unsupported-location';
+  updateCheck.disabled = busy || updateAutomatic.disabled;
+  if (app.page === 'settings') updatePoll = window.setTimeout(() => void updateAction(), busy ? 1000 : 10000);
 }
 
 async function loadCredentials(): Promise<void> {

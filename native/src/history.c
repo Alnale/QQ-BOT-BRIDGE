@@ -202,6 +202,39 @@ static int64_t cursor(const Jv *args, const char *name, int64_t fallback) {
   return value >= 0 && value <= 9007199254740991.0 && value == floor(value) ? (int64_t)value : fallback;
 }
 
+// Removes the messages of one archived context. The "seeded" mark stays, so the epoch is never
+// imported again; attachment files stay too (the media cache is shared and expires on its own).
+static int delete_archive(const char *key, const char *backend, int64_t current, int64_t epoch, Jv *out) {
+  if (epoch < 0 || epoch >= current) {
+    jv_sets(out, "error", "只能删除历史归档，当前上下文请用 /新对话 归档");
+    return 400;
+  }
+  sqlite3 *db = open_store();
+  sqlite3_stmt *s = db && sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK
+      ? prepare(db, "DELETE FROM messages WHERE chat=?1 AND backend=?2 AND epoch=?3", key, backend, epoch) : NULL;
+  bool ok = s && sqlite3_step(s) == SQLITE_DONE;
+  int64_t removed = ok ? sqlite3_changes(db) : 0;
+  sqlite3_finalize(s);
+  if (db) {
+    if (ok) ok = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
+    if (!ok) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+    sqlite3_close(db);
+  }
+  if (!ok) {
+    jv_sets(out, "error", "删除归档失败");
+    return 500;
+  }
+  if (!removed) {
+    jv_sets(out, "error", "这个归档已经不存在");
+    return 404;
+  }
+  log_line("INFO", "Deleted archived context", tfmt("%s %s epoch %lld (%lld messages)", key, backend, (long long)epoch, (long long)removed));
+  jv_setb(out, "ok", true);
+  jv_setn(out, "deleted", (double)removed);
+  return 200;
+}
+
+// {chatKey, backend, epoch?, before?, archiveBefore?} reads a page; {action:"delete", epoch} deletes an archive.
 int history_view(const Jv *args, Jv **out) {
   const char *key = jv_gets(args, "chatKey", ""), *backend = jv_gets(args, "backend", "");
   bool claude = str_eq(backend, "claude");
@@ -213,6 +246,10 @@ int history_view(const Jv *args, Jv **out) {
   Jv *state = claude ? claude_store_get(key) : state_read();
   const Jv *chat = claude ? state : jv_get(jv_get(state, "chats"), key);
   int64_t current = jv_geti(chat, claude ? "epoch" : "contextEpoch", 0);
+  if (str_eq(jv_gets(args, "action", ""), "delete")) {
+    jv_free(state);
+    return delete_archive(key, backend, current, cursor(args, "epoch", -1), *out);
+  }
   int64_t epoch = cursor(args, "epoch", current);
   int64_t before = cursor(args, "before", INT64_MAX);
   int64_t archiveBefore = cursor(args, "archiveBefore", INT64_MAX);

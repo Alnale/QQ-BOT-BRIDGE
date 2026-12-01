@@ -64,12 +64,12 @@ export function sessionStateText(state: SessionState | string): string {
 }
 
 export function sessionDot(state: SessionState | string | undefined): HTMLSpanElement {
-  const cls = state === 'busy' ? 'amber pulse' : state === 'idle' ? 'green' : state === 'starting' || state === 'new' ? 'blue' : 'hollow';
+  const cls = state === 'busy' ? 'green pulse' : state === 'idle' ? 'green' : state === 'starting' || state === 'new' ? 'blue' : 'hollow';
   return h('span', { class: `dot ${cls}` });
 }
 
 export function backendText(b: string): string {
-  if (b === 'agy') return '第三方';
+  if (b === 'agy') return 'Gemini（agy）';
   if (b === 'claude') return 'Claude（claude）';
   if (b === 'client') return '第三方';
   return b;
@@ -84,6 +84,9 @@ export function toast(text: string): void {
   toastOut?.cancel();
   toastOut = null;
   el.textContent = text;
+  // A subtitle: low over the picture, just above the film strip of the log.
+  const stage = document.getElementById('pages');
+  if (stage) el.style.bottom = `${Math.max(24, window.innerHeight - stage.getBoundingClientRect().bottom + 34)}px`;
   el.classList.add('show');
   el.style.opacity = '1';
   if (!reduced.matches) {

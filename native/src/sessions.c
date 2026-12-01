@@ -565,13 +565,17 @@ static void stdout_task(void *p) {
     char *nl;
     size_t start = 0;
     while ((nl = memchr(line.p + start, '\n', line.len - start))) {
-      char *one = ttrim(tndup(line.p + start, (size_t)(nl - (line.p + start))));
+      size_t mark = tmp_mark();
+      *nl = 0;
+      char *one = ttrim(line.p + start);
       start = (size_t)(nl - line.p) + 1;
-      if (!*one) continue;
-      Jv *ev = jv_parse(one);
-      if (ev) on_event(s, ev);
-      else add_log(s, "out", one);
-      jv_free(ev);
+      if (*one) {
+        Jv *ev = jv_parse(one);
+        if (ev) on_event(s, ev);
+        else add_log(s, "out", one);
+        jv_free(ev);
+      }
+      tmp_release(mark);
     }
     memmove(line.p, line.p + start, line.len - start);
     line.len -= start;
@@ -772,9 +776,14 @@ static bool agy_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **
   mkdirs(MEDIA_DIR);
   sp->bin = agy_bin(cfg);
   sp->cwd = ws;
-  static const char *const fixed[] = {"--input-format", "stream-json", "--output-format", "stream-json", "--dangerously-skip-permissions"};
-  for (size_t i = 0; i < 5; i++) add_arg(sp, fixed[i]);
-  if (s->model && *s->model) add_arg(sp, "--model"), add_arg(sp, s->model);
+  static const char *const fixed[] = {"--input-format", "stream-json", "--output-format", "stream-json", "--dangerously-skip-permissions",
+                                      // drawing stays retired: Antigravity's built-in image tool is denied, like Claude's
+                                      "--settings", "{\"permissions\":{\"deny\":[\"generate_image\"]}}"};
+  for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) add_arg(sp, fixed[i]);
+  // Same shape as claude: the family as the model and the tier as --effort (agy checks the tier itself).
+  ClaudeModelInfo info;
+  if (agy_model_info(s->model, &info)) add_arg(sp, "--model"), add_arg(sp, info.apiModel), add_arg(sp, "--effort"), add_arg(sp, info.effort);
+  else if (s->model && *s->model) add_arg(sp, "--model"), add_arg(sp, s->model);
   if (s->convId && *s->convId) add_arg(sp, "--conversation"), add_arg(sp, s->convId);
   add_arg(sp, "--add-dir");
   add_arg(sp, MEDIA_DIR); // downloaded QQ images and files
@@ -799,7 +808,7 @@ static bool claude_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char
                         "--include-partial-messages", // text as it is written, for streaming private replies
                         "--model", info.apiModel, "--effort", info.effort, s->resume ? "--resume" : "--session-id", s->convId ? s->convId : "",
                         "--dangerously-skip-permissions",
-                        "--disallowedTools", "mcp__blender__generate_image", // drawing is retired with Gemini
+                        "--disallowedTools", "mcp__blender__generate_image", // drawing is retired
                         "--add-dir", MEDIA_DIR, "--system-prompt-file", system_prompt_file()};
   for (size_t i = 0; i < sizeof args / sizeof *args; i++) add_arg(sp, args[i]);
   return true;

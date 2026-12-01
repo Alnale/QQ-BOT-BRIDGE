@@ -6,6 +6,7 @@ import { blurIn, EASE_OUT, reduced } from './motion.ts';
 
 const MAX_LINES = 2000;
 let follow: { stick(): void } = { stick() {} };
+let frames = 0; // how far the strip's sprocket holes have advanced
 
 export function initGatewayLog(): void {
   const pane = $('gwlog');
@@ -18,7 +19,7 @@ export function initGatewayLog(): void {
     pane.style.setProperty('--log-h', `${v}px`);
     return v;
   };
-  setHeight(Number(load('logHeight')) || 190);
+  setHeight(Number(load('logHeight')) || 150);
   const setCollapsed = (c: boolean) => {
     pane.classList.toggle('collapsed', c);
     toggle.textContent = c ? '展开' : '收起';
@@ -63,6 +64,8 @@ export function appendGatewayLines(lines: GatewayLine[], fresh = true): void {
   }
   while (body.childElementCount > MAX_LINES) body.firstElementChild!.remove();
   follow.stick();
+  // Each live line pulls the strip on by a frame.
+  if (fresh && lines.length) $('gwlog').style.setProperty('--advance', `${-24 * (frames += lines.length)}px`);
 }
 
 export async function loadGatewayLog(): Promise<GatewayLine[]> {

@@ -32,8 +32,8 @@ const chips = h('div', { class: 'row-buttons' });
 const btnContext = h('button', { onclick: () => openContext(selected) }, '消息上下文');
 const btnRestart = h('button', { onclick: () => act('restart') }, '重启');
 const btnStop = h('button', { class: 'danger', onclick: () => act('stop') }, '停止');
-const facts = h('dl', { class: 'facts card selectable' });
-const output = h('div', { class: 'output card' });
+const facts = h('dl', { class: 'facts selectable' });
+const output = h('div', { class: 'output' });
 const follow = followBottom(output);
 const detailBody = h(
   'div',
@@ -51,10 +51,11 @@ const detailEmpty = h(
 
 export function initSessions(root: HTMLElement): void {
   root.append(
+    h('div', { class: 'page-head' }, h('h1', null, '常驻进程'), h('span', { class: 'hint', id: 'sessCount' })),
     h(
       'div',
       { class: 'split' },
-      h('div', { class: 'list-pane' }, h('div', { class: 'list-head' }, h('span', { class: 'pane-title' }, '常驻进程'), h('span', { class: 'hint', id: 'sessCount' })), tableWrap, listEmpty),
+      h('div', { class: 'list-pane' }, tableWrap, listEmpty),
       h('div', { class: 'detail' }, detailBody, detailEmpty),
     ),
   );
@@ -119,8 +120,8 @@ function openContext(id: string): void {
   if (s) post({ kind: 'open-context', chatKey: s.chatKey, backend: s.backend, title: s.label || s.chatKey });
 }
 
-function fact(label: string, value: string, cls = ''): HTMLElement {
-  return h('div', { class: cls }, h('dt', null, label), h('dd', { title: value }, value));
+function fact(label: string, value: string, cls = '', unit = ''): HTMLElement {
+  return h('div', { class: cls }, h('dt', null, label), h('dd', { title: value + unit }, value, unit ? h('small', null, unit) : null));
 }
 
 function renderDetail(): void {
@@ -130,18 +131,20 @@ function renderDetail(): void {
   if (!s) return;
   title.textContent = s.label || s.chatKey;
   title.title = s.chatKey;
-  chips.replaceChildren(h('span', { class: 'chip' }, s.backend), h('span', { class: 'chip' }, sessionDot(s.state), sessionStateText(s.state)));
-  const mem = s.stats ? `${s.stats.memoryMb} MB（含子进程）` : '—';
+  chips.replaceChildren(
+    h('span', { class: 'chip' }, sessionDot(s.state), sessionStateText(s.state)),
+    h('span', { class: 'chip' }, s.backend),
+    h('span', { class: 'chip' }, `${fmtTime(s.startedAt)} 启动`),
+  );
+  const mem = s.stats ? String(s.stats.memoryMb) : '—';
   const kids = s.stats?.children?.length ? s.stats.children.map((c) => `${c.name} ${c.mb} MB`).join('，') : '';
   facts.replaceChildren(
-    fact('模型', s.model || '默认模型'),
-    fact('PID', s.pid ? String(s.pid) : '—'),
-    fact('内存', mem),
-    fact('已处理', `${s.turns} 轮`),
-    fact('会话', s.convId || '—', 'wide'),
-    fact('启动于', fmtTime(s.startedAt)),
+    fact('已处理', String(s.turns), 'num', '轮'),
+    fact(kids ? `内存（含 ${kids}）` : '内存（含子进程）', mem, 'num', s.stats ? 'MB' : ''),
+    fact('PID', s.pid ? String(s.pid) : '—', 'num'),
     fact('最近活动', ago(s.lastActiveAt)),
-    ...(kids ? [fact('子进程', kids, 'full')] : []),
+    fact('模型', s.model || '默认模型', 'wide'),
+    fact('会话', s.convId || '—', 'wide mono'),
   );
   btnStop.disabled = s.state === 'exited';
   btnStop.textContent = s.state === 'busy' ? '中断并停止' : '停止';
@@ -177,7 +180,8 @@ async function act(action: 'stop' | 'restart'): Promise<void> {
   }
 }
 
-const LABELS: Record<string, string> = { in: '→ 发给 CLI', out: '← 回答', tool: '[工具]', err: '[错误]', sys: '[系统]' };
+// Set like a script: who speaks is a cue above the line, tools and system notes are stage directions.
+const LABELS: Record<string, string> = { in: '发给 CLI', out: '回答', tool: '工具', err: '错误', sys: '系统' };
 
 // fresh: it arrived live, so it develops in; history loaded in bulk just appears.
 function appendEntry(e: LogEntry, fresh = false): void {
@@ -209,7 +213,7 @@ export function onDelta(id: string, text: string): void {
   if (id !== selected) return;
   if (!live) {
     const t = h('span', { class: 'text' });
-    const el = h('div', { class: 'entry live block fresh' }, h('span', { class: 'when' }, fmtTime(Date.now())), h('span', { class: 'label' }, '← 正在回答'), t);
+    const el = h('div', { class: 'entry live block fresh' }, h('span', { class: 'when' }, fmtTime(Date.now())), h('span', { class: 'label' }, '正在回答'), t);
     output.append(el);
     live = { el, text: t };
   }

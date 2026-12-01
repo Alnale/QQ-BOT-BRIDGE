@@ -177,6 +177,13 @@ static size_t utf8_seq_len(unsigned char c) {
   return 1; // stray continuation byte: count it on its own
 }
 
+static size_t utf8_step(const char *s) {
+  size_t width = utf8_seq_len((unsigned char)*s);
+  size_t i = 1;
+  while (i < width && ((unsigned char)s[i] & 0xC0) == 0x80) i++;
+  return i == width ? width : 1;
+}
+
 size_t utf8_count(const char *s) {
   size_t n = 0;
   for (const unsigned char *p = (const unsigned char *)s; p && *p;) {
@@ -374,6 +381,28 @@ char *tfmt(const char *fmt, ...) {
 
 size_t tmp_mark(void) { return t_arena.len; }
 
+struct TmpOwned {
+  size_t len;
+  void *items[];
+};
+
+TmpOwned *tmp_detach(size_t first, size_t last) {
+  size_t count = last - first;
+  size_t bytes = count * sizeof(void *);
+  TmpOwned *owned = xmalloc(sizeof *owned + bytes);
+  owned->len = count;
+  if (count) {
+    memcpy(owned->items, t_arena.items + first, bytes);
+    memset(t_arena.items + first, 0, bytes);
+  }
+  return owned;
+}
+
+void tmp_owned_free(TmpOwned *owned) {
+  for (size_t i = 0; i < owned->len; i++) free(owned->items[i]);
+  free(owned);
+}
+
 void tmp_release(size_t mark) {
   while (t_arena.len > mark) free(t_arena.items[--t_arena.len]);
 }
@@ -437,7 +466,7 @@ char *ttrim_end(const char *s) {
       p += l;
     } else {
       runStart = NULL;
-      p += utf8_seq_len((unsigned char)*p);
+      p += utf8_step(p);
     }
   }
   return tndup(s, (size_t)((runStart ? runStart : end) - s));
@@ -457,7 +486,7 @@ char *tcollapse_space(const char *s) {
       while (js_space_at(p, &l)) p += l;
       buf_putc(&b, ' ');
     } else {
-      size_t n = utf8_seq_len((unsigned char)*p);
+      size_t n = utf8_step(p);
       buf_put(&b, p, n);
       p += n;
     }
@@ -472,7 +501,7 @@ char **tsplit_ws(const char *s, size_t *count) {
   while (*p) {
     const char *start = p;
     size_t l;
-    while (*p && !js_space_at(p, &l)) p += utf8_seq_len((unsigned char)*p);
+    while (*p && !js_space_at(p, &l)) p += utf8_step(p);
     if (n + 1 >= cap) {
       char **bigger = talloc(cap * 2 * sizeof *out);
       memcpy(bigger, out, n * sizeof *out);

@@ -9,63 +9,46 @@
     </style>
   </head>
   <body>
-    <div id="app" data-state="busy">
+    <div id="app" data-state="busy" data-page="sessions">
+      <!-- light behind the glass: it drifts to a new place whenever the page changes -->
+      <div class="aurora" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+
+      <main class="stage" id="pages">
+        <section class="page" id="page-sessions"></section>
+        <section class="page" id="page-chats"></section>
+        <section class="page" id="page-clients"></section>
+        <section class="page" id="page-settings"></section>
+        <section class="page" id="page-library" aria-label="媒体库"></section>
+        <section class="page" id="page-personas" aria-label="人设卡"></section>
+      </main>
+
+      <!-- one floating bar of liquid glass: who the bot is, where you are, and start / restart / stop -->
       <header class="top">
         <div class="brand">
-          <svg class="iris" id="iris" viewBox="-50 -50 100 100" aria-hidden="true">
-            <circle class="iris-ring" r="47" />
-            <g class="iris-blades" id="irisBlades"></g>
-          </svg>
-          <span class="wordmark">QQ Bot</span>
+          <div class="marquee">
+            <div class="botname" id="botName" data-text="QQ Bot">QQ Bot</div>
+            <div class="status-line">
+              <span class="dot blue pulse" id="botDot"></span>
+              <span class="status-text" id="botText">正在启动</span>
+              <span class="status-detail" id="botDetail"></span>
+            </div>
+          </div>
         </div>
-        <div class="status-pill"><span class="dot pulse blue" id="botDot"></span><span id="botText">正在启动</span></div>
-        <div class="status-detail" id="botDetail"></div>
-        <div class="spacer"></div>
-        <button id="btnStart" class="primary" disabled>启动机器人</button>
-        <button id="btnRestart" disabled>重启</button>
-        <button id="btnStop" class="danger" disabled>停止</button>
-      </header>
-
-      <div class="main">
-        <nav class="side" id="nav">
-          <span class="playhead" id="playhead" aria-hidden="true"></span>
-          <button data-page="sessions" title="Ctrl+1">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3" /><path d="M7.5 15.5l3-3-3-3M12.5 15.5h4" /></svg>
-            <span class="nav-label">常驻进程</span><span class="badge" id="badge-sessions"></span>
-          </button>
-          <button data-page="chats" title="Ctrl+2">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4.5 3.5v-3.5h-.5a2 2 0 0 1-2-2z" /><path d="M8.5 9.5h7M8.5 12.5h4" /></svg>
-            <span class="nav-label">聊天</span><span class="badge" id="badge-chats"></span>
-          </button>
-          <button data-page="clients" title="Ctrl+3">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0zM12 16v4.5" /></svg>
-            <span class="nav-label">MCP 客户端</span><span class="badge" id="badge-clients"></span>
-          </button>
-          <button data-page="settings" title="Ctrl+4">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h9M17.5 7h2M4.5 17h2M10.5 17h9" /><circle cx="15.5" cy="7" r="2" /><circle cx="8.5" cy="17" r="2" /></svg>
-            <span class="nav-label">设置</span>
-          </button>
-          <button data-page="library" title="Ctrl+5">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M3.5 8.5h17M3.5 15.5h17M7.5 4.5v4M12 4.5v4M16.5 4.5v4M7.5 15.5v4M12 15.5v4M16.5 15.5v4" /></svg>
-            <span class="nav-label">媒体库</span>
-          </button>
-          <button data-page="personas" title="Ctrl+6">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5c4.5-1.5 9.5-1.5 14 0v6c0 4.5-3.2 7.5-7 8.5-3.8-1-7-4-7-8.5z" /><path d="M8.5 10.5c.8-.7 1.9-.7 2.6 0M12.9 10.5c.8-.7 1.9-.7 2.6 0M9.5 14.5c1.5 1.2 3.5 1.2 5 0" /></svg>
-            <span class="nav-label">人设卡</span>
-          </button>
+        <nav class="tabs" id="nav" aria-label="页面">
+          <button data-page="sessions" title="常驻进程（Ctrl+1）"><span class="nav-label">常驻进程</span><span class="badge live" id="badge-sessions"></span></button>
+          <button data-page="chats" title="聊天（Ctrl+2）"><span class="nav-label">聊天</span><span class="badge" id="badge-chats"></span></button>
+          <button data-page="clients" title="MCP 客户端（Ctrl+3）"><span class="nav-label">MCP 客户端</span><span class="badge" id="badge-clients"></span></button>
+          <button data-page="settings" title="设置（Ctrl+4）"><span class="nav-label">设置</span></button>
+          <button data-page="library" title="媒体库（Ctrl+5）"><span class="nav-label">媒体库</span></button>
+          <button data-page="personas" title="人设卡（Ctrl+6）"><span class="nav-label">人设卡</span></button>
+          <span class="lens" id="playhead" aria-hidden="true"></span>
         </nav>
-        <div class="pages" id="pages">
-          <section class="page" id="page-sessions"></section>
-          <section class="page" id="page-chats"></section>
-          <section class="page" id="page-clients"></section>
-          <section class="page" id="page-settings"></section>
-          <section class="page" id="page-library" aria-label="媒体库"></section>
-          <section class="page" id="page-personas" aria-label="人设卡"></section>
-          <div class="letterbox top" aria-hidden="true"></div>
-          <div class="letterbox bottom" aria-hidden="true"></div>
-          <div class="splice" aria-hidden="true"></div>
+        <div class="transport">
+          <button id="btnStart" class="primary" disabled>启动机器人</button>
+          <button id="btnRestart" disabled>重启</button>
+          <button id="btnStop" class="danger" disabled>停止</button>
         </div>
-      </div>
+      </header>
 
       <section class="gwlog" id="gwlog">
         <div class="resizer" id="logResizer" title="拖动调整高度"></div>

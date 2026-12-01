@@ -1,21 +1,34 @@
-// The window's motion language, treated like film editing: pages change by a cut (the outgoing shot
-// recedes into depth, letterbox bars snap in, the incoming shot dollies forward and its title types
-// itself in), controls answer the pointer with light and a sprung press, text that changes or streams
-// in resolves out of a fast gaussian blur, and dialogs / toasts open and close instead of popping.
+// The window's motion language. Pages are sheets of glass on a field of light.
+//   - Changing page swaps the sheets sideways, in the direction of the tab you went to: the outgoing
+//     sheet turns away in depth and frosts over; the incoming one swings in from an angle and lies
+//     flat (3D settling into 2D) while its title resolves out of a blur.
+//     The light behind the glass drifts to a new place at the same time (CSS, keyed on data-page).
+//   - Changing tab is a glitch: the lens on the old tab is swallowed (it tears into slices, splits
+//     into its colour channels and collapses to a line, then a point), and the new tab spits a lens
+//     back out the same way in reverse.
+//   - Text that changes or streams in resolves out of a fast gaussian blur.
+//   - Controls answer the pointer with a little light where it is, and a press that gives.
+//   - The app icon stamps itself again whenever the bot's state changes; the bot's name splits into
+//     its colour channels for a moment (it is, after all, 故障极其猫).
 // Everything here yields to prefers-reduced-motion.
+
+import { liquid } from './glass.ts';
+import { beam, channels, decode, initIdleGlitch, jolt, lensIn, lensOut, shards } from './glitch.ts';
+import { auroraKick } from './aurora.ts';
 
 export const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
-export const EASE_OUT = 'cubic-bezier(.16,1,.3,1)'; // expo out: settles like a dolly stopping
+export const EASE_OUT = 'cubic-bezier(.16,1,.3,1)'; // expo out: a plate settling onto glass
 export const EASE_IN = 'cubic-bezier(.7,0,.84,0)';
 export const EASE_INOUT = 'cubic-bezier(.76,0,.24,1)';
 export const SPRING = 'cubic-bezier(.34,1.56,.64,1)';
+export const SPRING_SOFT = 'cubic-bezier(.22,1.25,.36,1)';
 
 const still = () => reduced.matches;
 
-// ---- blur-in text ----
+// ---- developing text ----
 
-// Resolves an element out of a quick blur, the way a focus pull lands.
+// Resolves an element out of a quick blur, the way a print comes up in the developer.
 export function blurIn(el: Element, strength = 8, duration = 300): void {
   if (still() || !(el as HTMLElement).isConnected) return;
   el.animate(
@@ -57,8 +70,8 @@ export function streamText(into: HTMLElement, text: string): void {
   }, slices * step + 340);
 }
 
-// Text that the pages rewrite in place (status lines, counts, badges) blurs in when it really changes.
-const WATCHED = '.msg, #botText, .status-detail, .library-summary, .hint, .target, .badge, .chip, .facts dd';
+// Text that the pages rewrite in place (status lines, counts, badges) develops in when it really changes.
+const WATCHED = '.msg, .status-text, .status-detail, .library-summary, .hint, .target, .badge, .chip, .facts dd, .statusbar b';
 const lastText = new WeakMap<Element, string>();
 
 function watchText(): void {
@@ -78,29 +91,11 @@ function watchText(): void {
   }).observe(document.body, { subtree: true, childList: true, characterData: true });
 }
 
-// ---- the cut between pages ----
+// ---- the exchange of sheets between pages ----
 
 let cutSeq = 0;
 
-function letterbox(stage: HTMLElement): void {
-  for (const bar of stage.querySelectorAll<HTMLElement>('.letterbox')) {
-    bar.animate(
-      [
-        { transform: 'scaleY(0)' },
-        { transform: 'scaleY(1)', offset: 0.32 },
-        { transform: 'scaleY(1)', offset: 0.5 },
-        { transform: 'scaleY(0)' },
-      ],
-      { duration: 760, easing: EASE_INOUT },
-    );
-  }
-  stage.querySelector('.splice')?.animate(
-    [{ opacity: 0 }, { opacity: 1, offset: 0.4 }, { opacity: 0 }],
-    { duration: 520, easing: 'ease-out' },
-  );
-}
-
-// Splits a heading into characters once, so its title card can be typed in.
+// Splits a heading into characters once, so its title can develop in character by character.
 function titleChars(el: HTMLElement): HTMLElement[] {
   if (!el.dataset.split) {
     const text = el.textContent ?? '';
@@ -119,18 +114,22 @@ function titleChars(el: HTMLElement): HTMLElement[] {
   return Array.from(el.querySelectorAll<HTMLElement>('.ch'));
 }
 
+// A page's title resolves out of noise, character by character (glitch.ts decode), with a brief
+// colour split while it does.
 export function titleCard(page: HTMLElement, delay = 200): void {
   if (still()) return;
-  const heading = page.querySelector<HTMLElement>('.page-head h1, .library-heading h1, .list-head .pane-title');
+  const heading = page.querySelector<HTMLElement>('.page-head h1, .library-heading h1');
   if (!heading) return;
-  titleChars(heading).forEach((c, i) =>
-    c.animate(
-      [
-        { opacity: 0, filter: 'blur(12px)', transform: 'translateY(.45em) scale(1.15)' },
-        { opacity: 1, filter: 'blur(0)', transform: 'none' },
-      ],
-      { duration: 620, delay: delay + i * 42, easing: EASE_OUT, fill: 'backwards' },
-    ),
+  titleChars(heading);
+  decode(heading, 560, delay);
+  heading.animate(
+    [
+      { opacity: 0, textShadow: '-4px 0 0 rgba(0,229,255,.8), 4px 0 0 rgba(255,40,190,.8)' },
+      { opacity: 1, offset: 0.2 },
+      { opacity: 1, textShadow: '-1px 0 0 rgba(0,229,255,.5), 1px 0 0 rgba(255,40,190,.5)', offset: 0.7 },
+      { opacity: 1, textShadow: '0 0 0 transparent, 0 0 0 transparent' },
+    ],
+    { duration: 640, delay, easing: 'linear', fill: 'backwards' },
   );
 }
 
@@ -143,46 +142,75 @@ export function stagger(scope: ParentNode, selector: string, delay = 160, limit 
     .forEach((el, i) =>
       el.animate(
         [
-          { opacity: 0, transform: 'translateY(10px)', filter: 'blur(6px)' },
+          { opacity: 0, transform: 'translateY(6px)', filter: 'blur(4px)' },
           { opacity: 1, transform: 'none', filter: 'blur(0)' },
         ],
-        { duration: 560, delay: delay + i * 30, easing: EASE_OUT, fill: 'backwards' },
+        { duration: 460, delay: delay + i * 28, easing: EASE_OUT, fill: 'backwards' },
       ),
     );
 }
 
-const PAGE_PARTS = 'tbody tr, .library-row, .settings > section, .info, .facts > div, .detail-head, .library-item-head, .library-preview, .actionbar';
+// the glass sheets of a page, and the rows and blocks inside them
+const SHEETS =
+  '.list-pane, .split > .detail, .page-body > .table-wrap, .page-body > .empty, .actionbar, .address, #page-clients .table-wrap, #page-clients .scroll > .empty, .settings > section, .library-results, .library-detail, .library-toolbar';
+const PAGE_PARTS =
+  '.page-head .hint, tbody tr, .library-row, .facts > div, .detail-head, .library-item-head, .library-preview';
 
-// dir: +1 moving down the nav, -1 moving up. The outgoing page keeps painting (class "leaving")
-// until it has receded, but takes no input.
+// Sheets are scanned in like a display coming up: each is revealed from its top edge down, bright
+// at first, settling to its own light; one after another, left to right.
+function scanIn(page: HTMLElement, delay: number): void {
+  Array.from(page.querySelectorAll<HTMLElement>(SHEETS))
+    .filter((el) => el.offsetParent !== null)
+    .slice(0, 8)
+    .forEach((el, i) =>
+      el.animate(
+        [
+          { clipPath: 'inset(0 0 100% 0 round 26px)', transform: 'translateY(14px) scale(.985)', filter: 'brightness(1.7) saturate(1.5)', opacity: 0.4 },
+          { clipPath: 'inset(0 0 0% 0 round 26px)', opacity: 1, offset: 0.55 },
+          { clipPath: 'inset(0 0 0% 0 round 26px)', transform: 'none', filter: 'brightness(1) saturate(1)', opacity: 1 },
+        ],
+        { duration: 620, delay: delay + i * 70, easing: EASE_OUT, fill: 'backwards' },
+      ),
+    );
+}
+
+// dir: +1 moving to a tab on the right, -1 to the left. The outgoing page keeps painting (class
+// "leaving") until it has gone, but takes no input. The tab's glitch and the aurora carry the drama;
+// the pages themselves change quietly and quickly underneath: the old one sinks away out of focus,
+// the new one tips up from a slight angle (3D settling into 2D) while its sheets scan in.
 export function cut(stage: HTMLElement, from: HTMLElement | null, to: HTMLElement, dir: number): void {
   const seq = ++cutSeq;
   for (const p of stage.querySelectorAll<HTMLElement>('.page')) {
-    for (const a of p.getAnimations()) if (a.effect && (a.effect as KeyframeEffect).target === p) a.cancel();
+    for (const an of p.getAnimations()) if (an.effect && (an.effect as KeyframeEffect).target === p) an.cancel();
     p.classList.remove('leaving');
     if (p !== to) p.classList.remove('active');
   }
   to.classList.add('active');
-  if (!from || from === to) {
-    if (!still()) {
-      to.animate([{ opacity: 0, filter: 'blur(10px)' }, { opacity: 1, filter: 'blur(0)' }], { duration: 700, easing: EASE_OUT });
-      titleCard(to, 120);
-      stagger(to, PAGE_PARTS, 120);
-    }
+  if (still()) {
+    if (from && from !== to) to.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 });
     return;
   }
-  if (still()) {
-    to.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 });
+  if (!from || from === to) {
+    to.animate(
+      [
+        { opacity: 0, filter: 'blur(14px)' },
+        { opacity: 1, filter: 'blur(0)' },
+      ],
+      { duration: 700, easing: EASE_OUT },
+    );
+    scanIn(to, 120);
+    titleCard(to, 160);
+    stagger(to, PAGE_PARTS, 420);
     return;
   }
   const d = dir >= 0 ? 1 : -1;
   from.classList.add('leaving');
   const out = from.animate(
     [
-      { transform: 'none', opacity: 1, filter: 'blur(0)', clipPath: 'inset(0 round 0px)' },
-      { transform: `translate3d(${-6 * d}%, 0, -280px) rotateY(${10 * d}deg)`, opacity: 0, filter: 'blur(16px)', clipPath: 'inset(3% 2% round 26px)' },
+      { transform: 'none', opacity: 1, filter: 'blur(0)' },
+      { transform: `perspective(1600px) translate3d(${-3 * d}%, 0, -120px)`, opacity: 0, filter: 'blur(10px)' },
     ],
-    { duration: 480, easing: EASE_INOUT, fill: 'forwards' },
+    { duration: 300, easing: EASE_IN, fill: 'forwards' },
   );
   out.onfinish = () => {
     if (seq === cutSeq) from.classList.remove('leaving');
@@ -190,66 +218,122 @@ export function cut(stage: HTMLElement, from: HTMLElement | null, to: HTMLElemen
   };
   to.animate(
     [
-      { transform: `translate3d(${8 * d}%, 0, 200px) rotateY(${-12 * d}deg)`, opacity: 0, filter: 'blur(20px)', clipPath: 'inset(6% 5% round 30px)' },
-      { opacity: 1, offset: 0.55 },
-      { transform: 'none', opacity: 1, filter: 'blur(0)', clipPath: 'inset(0 round 0px)' },
+      { transform: `perspective(1600px) translate3d(${4 * d}%, 0, -80px) rotateY(${-7 * d}deg)`, opacity: 0 },
+      { opacity: 1, offset: 0.3 },
+      { transform: 'none', opacity: 1 },
     ],
-    { duration: 720, delay: 110, easing: EASE_OUT, fill: 'backwards' },
+    { duration: 720, delay: 200, easing: EASE_OUT, fill: 'backwards' },
   );
-  letterbox(stage);
-  titleCard(to, 300);
-  stagger(to, PAGE_PARTS, 330);
+  scanIn(to, 220);
+  titleCard(to, 260);
+  stagger(to, PAGE_PARTS, 480);
 }
 
-// ---- the nav playhead ----
-
-export function movePlayhead(nav: HTMLElement, target: HTMLElement, instant = false): void {
-  const head = nav.querySelector<HTMLElement>('.playhead');
-  if (!head) return;
-  const top = target.offsetTop;
-  const height = target.offsetHeight;
-  const oldTop = parseFloat(head.style.top);
-  const oldHeight = parseFloat(head.style.height) || height;
-  head.style.top = `${top}px`;
-  head.style.height = `${height}px`;
-  if (instant || Number.isNaN(oldTop) || oldTop === top || still()) return;
-  // It stretches across the gap first, then its tail catches up: a little elastic, like a scrub.
-  const down = top > oldTop;
-  head.animate(
+// Without WebGL the CSS lights answer instead: the field is pushed the way the pages travel, swells
+// and swings its colour, then settles. (Each light also drifts to the page's place via data-page.)
+function surgeCss(d: number): void {
+  const field = document.querySelector<HTMLElement>('.aurora');
+  if (!field) return;
+  for (const an of field.getAnimations()) an.cancel();
+  field.animate(
     [
-      { top: `${oldTop}px`, height: `${oldHeight}px` },
-      down
-        ? { top: `${oldTop}px`, height: `${top - oldTop + height}px`, offset: 0.45 }
-        : { top: `${top}px`, height: `${oldTop - top + oldHeight}px`, offset: 0.45 },
-      { top: `${top}px`, height: `${height}px` },
+      { transform: 'none', filter: 'none' },
+      { transform: `translateX(${-6 * d}vw) scale(1.16)`, filter: `hue-rotate(${26 * d}deg) saturate(1.6) brightness(1.22)`, offset: 0.28 },
+      { transform: 'none', filter: 'none' },
     ],
-    { duration: 520, easing: EASE_OUT },
+    { duration: 1400, easing: 'cubic-bezier(.22,1,.36,1)' },
   );
 }
 
-// ---- the aperture ----
+// ---- the lens under the tabs ----
 
-const IRIS: Record<string, number> = { online: 92, listening: 112, connecting: 128, busy: 128, error: 150, stopped: 174 };
+let lensOn: HTMLElement | null = null;
 
-// Six blades, each the circle segment cut off by a chord spanning `span` degrees: the wider the
-// span, the closer the chords come to the centre and the smaller the opening.
-export function setIris(state: string): void {
-  const group = document.getElementById('irisBlades');
-  if (!group) return;
-  const span = IRIS[state] ?? 150;
-  const r = 47;
-  const pt = (deg: number) => {
-    const a = (deg * Math.PI) / 180;
-    return `${(r * Math.cos(a)).toFixed(2)} ${(r * Math.sin(a)).toFixed(2)}`;
-  };
-  if (!group.childElementCount) {
-    for (let i = 0; i < 6; i++) group.append(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
+function label(button: Element): HTMLElement | null {
+  const el = button.querySelector<HTMLElement>('.nav-label');
+  if (el && !el.dataset.decoding && el.dataset.text !== el.textContent) el.dataset.text = el.textContent ?? '';
+  return el;
+}
+
+// The lens sits on the chosen tab. Moving it is a glitch, drawn frame by frame (glitch.ts):
+//   0 ms    the old lens tears and splits, shards are sucked into it, it collapses into a point;
+//   190 ms  a split beam of light shoots from that point to the new tab and the bar takes the hit;
+//   290 ms  the new lens bursts out of a point there in a spray of shards, its label decodes out of
+//           noise, and the aurora surges the way the pages travel.
+export function moveLens(nav: HTMLElement, target: HTMLElement, instant = false): void {
+  const lens = nav.querySelector<HTMLElement>('.lens:not(.ghost)');
+  if (!lens) return;
+  for (const btn of nav.querySelectorAll('button')) label(btn);
+  const prev = lensOn;
+  lensOn = target;
+  const x = target.offsetLeft;
+  const y = target.offsetTop;
+  const w = target.offsetWidth;
+  const h = target.offsetHeight;
+  lens.style.width = `${w}px`;
+  lens.style.height = `${h}px`;
+  lens.style.top = `${y}px`;
+  lens.style.transform = `translateX(${x}px)`;
+  // no dispersion at rest: the colour split belongs to the glitch, not to the glass
+  liquid(lens, { bevel: 14, scale: 34, dispersion: 0 });
+  if (instant || !prev || prev === target || still()) return;
+
+  for (const an of lens.getAnimations()) an.cancel();
+  for (const g of nav.querySelectorAll('.lens.ghost, .shard, .beam')) g.remove();
+  const base = getComputedStyle(lens).boxShadow;
+  const d = x > prev.offsetLeft ? 1 : -1;
+  const px = prev.offsetLeft;
+  const pw = prev.offsetWidth;
+
+  const ghost = lens.cloneNode(false) as HTMLElement;
+  ghost.removeAttribute('id');
+  ghost.classList.add('ghost');
+  ghost.style.width = `${pw}px`;
+  ghost.style.transform = `translateX(${px}px)`;
+  nav.append(ghost);
+  lensOut(ghost, px, base, 260)
+    .finished.catch(() => {})
+    .finally(() => ghost.remove());
+  shards(nav, px, y, pw, h, 'in', 0, 16);
+  const from = label(prev);
+  if (from) channels(from, 'out', 300);
+
+  beam(nav, px + pw / 2, x + w / 2, y + h / 2, 190, 140);
+  const bar = nav.closest<HTMLElement>('.top');
+  if (bar) jolt(bar, 270, 150, 3);
+
+  lensIn(lens, x, base, 440, 290);
+  shards(nav, x, y, w, h, 'out', 290, 22);
+  const to = label(target);
+  if (to) {
+    channels(to, 'in', 520, 290);
+    decode(to, 420, 290);
   }
-  Array.from(group.children).forEach((blade, i) => {
-    const a = i * 60;
-    (blade as SVGPathElement).style.setProperty('d', `path("M ${pt(a)} A ${r} ${r} 0 0 1 ${pt(a + span)} Z")`);
-  });
-  group.style.setProperty('--turn', `${-span / 2}deg`);
+
+  if (!auroraKick(d)) surgeCss(d);
+}
+
+// ---- the bot's name ----
+
+let markState = '';
+let markName = '';
+
+// Shows the bot's name; when the bot's state changes the name glitches, splitting into its colour
+// channels (it is, after all, 故障极其猫).
+export function setMark(state: string, name: string): void {
+  const title = document.getElementById('botName');
+  if (name !== markName) {
+    markName = name;
+    if (title) {
+      title.textContent = name;
+      title.dataset.text = name;
+    }
+  }
+  if (state === markState) return;
+  const first = !markState;
+  markState = state;
+  if (first || still() || !title) return;
+  channels(title, 'in', 560);
 }
 
 // ---- pointer feedback ----
@@ -268,6 +352,7 @@ function pointerLight(): void {
     },
     { passive: true },
   );
+  // A press leaves a short flash of light where it landed, like a lamp switched on and off.
   document.addEventListener(
     'pointerdown',
     (e) => {
@@ -286,10 +371,10 @@ function pointerLight(): void {
       ink
         .animate(
           [
-            { transform: 'scale(0)', opacity: 0.32 },
+            { transform: 'scale(0)', opacity: 0.5 },
             { transform: 'scale(1)', opacity: 0 },
           ],
-          { duration: 680, easing: EASE_OUT },
+          { duration: 720, easing: EASE_OUT },
         )
         .finished.finally(() => ink.remove());
     },
@@ -299,8 +384,8 @@ function pointerLight(): void {
 
 // ---- dialogs ----
 
-// showModal / close are wrapped so every dialog, including the ones the pages build, opens out of a
-// blur and closes back into one before it leaves the top layer.
+// showModal / close are wrapped so every dialog, including the ones the pages build, is laid down
+// like a plate (tilted, then flat) and lifted off again before it leaves the top layer.
 function animateDialogs(): void {
   const proto = HTMLDialogElement.prototype;
   const nativeShow = proto.showModal;
@@ -318,13 +403,14 @@ function animateDialogs(): void {
         this.close();
       });
     }
+    requestAnimationFrame(() => liquid(this, { bevel: 28, scale: 56 }));
     if (still()) return;
     this.animate(
       [
-        { opacity: 0, transform: 'perspective(900px) translateY(18px) rotateX(9deg) scale(.94)', filter: 'blur(12px)' },
+        { opacity: 0, transform: 'perspective(1000px) translateY(24px) rotateX(14deg) scale(.92)', filter: 'blur(14px)' },
         { opacity: 1, transform: 'none', filter: 'blur(0)' },
       ],
-      { duration: 460, easing: EASE_OUT },
+      { duration: 560, easing: SPRING_SOFT },
     );
   };
   proto.close = function (this: HTMLDialogElement, value?: string) {
@@ -334,9 +420,9 @@ function animateDialogs(): void {
     const a = this.animate(
       [
         { opacity: 1, transform: 'none', filter: 'blur(0)' },
-        { opacity: 0, transform: 'translateY(8px) scale(.97)', filter: 'blur(8px)' },
+        { opacity: 0, transform: 'perspective(1000px) translateY(-10px) rotateX(-8deg) scale(.98)', filter: 'blur(10px)' },
       ],
-      { duration: 170, easing: EASE_IN, fill: 'forwards' },
+      { duration: 200, easing: EASE_IN, fill: 'forwards' },
     );
     a.onfinish = () => {
       delete this.dataset.closing;
@@ -368,4 +454,5 @@ export function initMotion(): void {
   pointerLight();
   animateDialogs();
   watchText();
+  initIdleGlitch();
 }

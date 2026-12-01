@@ -1,0 +1,43 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate version
+        shell: pwsh
+        run: |
+          $source = Get-Content native/src/version.h -Raw
+          $version = [regex]::Match($source, '#define QQBOT_RELEASE_VERSION "([^"\r\n]+)"').Groups[1].Value
+          if ($version -notmatch '^(0|[1-9][0-9]{0,7})(\.(0|[1-9][0-9]{0,7})){2}$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'The tag must match QQBOT_RELEASE_VERSION in native/src/version.h.'
+          }
+      - name: Install build dependencies
+        run: npm ci
+      - name: Build and run unit tests
+        shell: pwsh
+        run: |
+          $env:Path = "C:\Program Files\LLVM\bin;$env:Path"
+          cmd /d /c native\build.cmd --test-only
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run test:unit
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item native/out/QQBot.exe QQBot.exe
+      - name: Publish the executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release create $env:GITHUB_REF_NAME QQBot.exe --verify-tag --generate-notes --latest

@@ -105,7 +105,7 @@ npm run test:c
 npm run test:desktop
 ```
 
-`test:c` 覆盖 41 项验收，其中 4 项对照 `tests/fixtures/` 里的 Node 版响应，2 项覆盖新增的命令行，3 项覆盖 Webhook、分片恢复及私聊和群功能的公开入口，另有 3 项覆盖跨进程写入、存储失败和提醒重启恢复。桌面测试单独打开 WebView2 窗口，使用临时数据目录和可用的本地调试端口。旧后端及其内部函数测试保存在 Git 提交 `4cfb4af`。
+`test:c` 覆盖当前 C 后端的命令行、网关、MCP、聊天与归档、人设卡、队列和存储恢复。`tests/fixtures/` 中的旧 Node 响应留作迁移记录。桌面测试单独打开 WebView2 窗口，使用临时数据目录和可用的本地调试端口。旧后端及其内部函数测试保存在 Git 提交 `4cfb4af`。
 
 `QQBot.exe start` 和 `start --background` 用同一可执行文件看护一个无界面网关；`gateway` 直接运行网关，退出时返回退出码。桌面窗口直接持有网关。命令行 `stop` 根据当前数据目录中的运行记录通知对应的进程，因此也支持 `QQ_MCP_PORT=0`。从桌面停止后可用 `start --background` 让原窗口恢复运行。
 
