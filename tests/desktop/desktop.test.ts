@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { execSync, execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EXE, Harness, MCP_TOKEN, ROOT, freePort, sleep } from '../acceptance/harness.ts';
+import { EXE, Harness, MCP_TOKEN, OWNER, ROOT, freePort, sleep } from '../acceptance/harness.ts';
 
 const skip = !fs.existsSync(EXE) && 'native\\out\\QQBot.exe is not built';
 
@@ -369,6 +369,76 @@ test('the main window recovers from a renderer exit without restarting the gatew
   } finally {
     page.close();
     h.stop();
+  }
+});
+
+test('the six process cards fit the detail pane at wide, short and narrow sizes', { skip, timeout: 60000 }, async () => {
+  const port = await freePort();
+  const { h, exit } = await desktop([], { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, QQBOT_DEVTOOLS: '1' });
+  const page = new Page();
+  try {
+    await page.connect(port);
+    await page.until('header', (text) => text.includes('已连接 QQ'), 'online header');
+    h.c2c('facts-model', '/model ds-pro max');
+    await h.waitFor(() => h.state().chats?.[`c2c:${OWNER}`]?.model === 'deepseek-v4-pro-max', 8000, 'DeepSeek model switch');
+    h.c2c('facts-message', '测试常驻进程卡片');
+    await page.click('[data-page=sessions]');
+    await page.until('#page-sessions tbody', (text) => text.includes('deepseek'), 'DeepSeek process row');
+    await page.js("document.documentElement.classList.add('still')");
+    await page.click('#page-sessions tbody tr');
+    await page.until('#page-sessions .output', (text) => text.includes('DeepSeek假装回答'), 'DeepSeek session output');
+    await page.until('#page-sessions .fact-mem dd', (text) => text.includes('MB'), 'memory figure');
+
+    const previews = process.env.QQBOT_TEST_SESSION_PREVIEWS;
+    for (const [width, height, rows] of [[1720, 920, 1], [1180, 760, 2], [960, 620, 2], [390, 844, 3]]) {
+      await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await page.untilTrue(`innerWidth === ${width} && innerHeight === ${height}`, 'resized viewport');
+      const layout = await page.js(`(() => {
+        const panel = document.querySelector('#page-sessions .split > .detail');
+        const grid = panel.querySelector('.facts');
+        const output = panel.querySelector('.output');
+        const visibleOutput = () => {
+          const frame = panel.getBoundingClientRect();
+          const log = output.getBoundingClientRect();
+          return Math.max(0, Math.min(frame.bottom, log.bottom) - Math.max(frame.top, log.top));
+        };
+        panel.scrollTop = 0;
+        const cards = [...grid.children];
+        const bounds = grid.getBoundingClientRect();
+        const rects = cards.map(card => card.getBoundingClientRect());
+        const logAtTop = visibleOutput();
+        panel.scrollTop = panel.scrollHeight;
+        const logAtBottom = visibleOutput();
+        panel.scrollTop = 0;
+        return {
+          cards: cards.length,
+          rows: new Set(rects.map(rect => Math.round(rect.top))).size,
+          allFit: rects.every(rect => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1),
+          valuesFit: cards.every(card => {
+            const value = card.querySelector('dd');
+            return value.scrollWidth <= value.clientWidth + 1;
+          }),
+          noHorizontalScroll: grid.scrollWidth <= grid.clientWidth && panel.scrollWidth <= panel.clientWidth,
+          logAtTop,
+          logAtBottom,
+        };
+      })()`);
+      const { logAtTop, logAtBottom, ...cards } = layout;
+      assert.deepEqual(cards, {
+        cards: 6, rows, allFit: true, valuesFit: true, noHorizontalScroll: true,
+      }, `${width}×${height} ${JSON.stringify(layout)}`);
+      assert.ok(logAtBottom >= 95, `${width}×${height} has ${logAtBottom}px of reachable output`);
+      if (width >= 960) assert.ok(logAtTop >= 60, `${width}×${height} has ${logAtTop}px of output below the cards`);
+      if (previews) {
+        await sleep(180);
+        const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(path.join(previews, `session-${width}.png`), Buffer.from(data, 'base64'));
+      }
+    }
+  } finally {
+    page.close();
+    h.stop();
+    await exit;
   }
 });
 

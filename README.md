@@ -178,7 +178,7 @@ QQBot.exe（C 网关 + WebView2 桌面宿主）
 | `CLI_IDLE_MINUTES` / `CLI_MAX_RESIDENT` | `15` / `4` | 常驻 CLI 空闲回收分钟数与最大并发常驻数 |
 | `AGY_TIMEOUT_SEC` / `CLAUDE_TIMEOUT_SEC` / `DSH_TIMEOUT_SEC` | `900` | 单轮回答超时时间（秒） |
 | `AGY_BIN` / `CLAUDE_BIN` / `DSH_BIN` | 自动探测 | 自定义 `agy` / `claude` / `dsh` 可执行文件或入口脚本路径 |
-| `DSH_PROVIDER` | 自动探测 | 指定 DeepSeek Harness 提供方（默认优先 `deepseek-account`，其次 `deepseek-official`） |
+| `DSH_PROVIDER` | 自动探测 | `deepseek-account` 只加载账号提供方，`deepseek-official` 只加载 API Key 提供方。留空时自动探测，优先使用账号提供方 |
 | `QQ_MCP_PORT` / `QQ_MCP_TOKEN` | `18790` / 自动生成 | 本机管理与 MCP 端口（设为 `0` 关闭）及鉴权 Token |
 | `QQ_GROUP_REPLY_LIMIT` | `5` | 群聊单条消息被动回复上限（管理员所在群可设为 `50`） |
 | `QQ_STREAM_C2C` | `true` | 是否开启 Claude / DeepSeek 私聊流式输出 |

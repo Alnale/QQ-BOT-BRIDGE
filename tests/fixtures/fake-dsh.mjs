@@ -5,6 +5,8 @@ import readline from 'node:readline';
 
 const dataDir = path.dirname(process.cwd());
 const logFile = path.join(dataDir, 'dsh-calls.jsonl');
+const patchArg = process.argv.indexOf('--patch');
+const launchPatch = patchArg === -1 ? null : fs.readFileSync(process.argv[patchArg + 1], 'utf8');
 
 let sessionId = '';
 let selectedModel = '["deepseek-account","deepseek-flash"]';
@@ -56,6 +58,12 @@ rl.on('line', (line) => {
   if (!trimmed) return;
   const msg = JSON.parse(trimmed);
   if (msg.method === 'initialize') {
+    process.stderr.write('[llm-deepseek-account] model listing from example loaded ');
+    setTimeout(() => {
+      process.stderr.write('2 model(s), skipped 0 row(s)\r\n');
+      process.stderr.write('[llm-deepseek-account] model listing from example failed; using the bundled catalog\n');
+      process.stderr.write('Error: example CLI failure\n');
+    }, 20);
     send({
       jsonrpc: '2.0',
       id: msg.id,
@@ -87,6 +95,9 @@ rl.on('line', (line) => {
       model: selectedModel,
       effort: selectedEffort,
       mcpCount,
+      launchPatch,
+      allProxy: process.env.ALL_PROXY ?? null,
+      httpsProxy: process.env.HTTPS_PROXY ?? null,
       text: current,
     }) + '\n');
     send({

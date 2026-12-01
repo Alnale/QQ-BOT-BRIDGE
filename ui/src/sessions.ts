@@ -38,7 +38,7 @@ const follow = followBottom(output);
 const detailBody = h(
   'div',
   { class: 'detail', style: 'display:none' },
-  h('div', { class: 'detail-head' }, title, chips, h('div', { class: 'spacer' }), btnContext, btnRestart, btnStop),
+  h('div', { class: 'detail-head' }, title, h('div', { class: 'detail-actions row-buttons' }, btnContext, btnRestart, btnStop), chips),
   facts,
   output,
 );
@@ -186,7 +186,7 @@ async function act(action: 'stop' | 'restart'): Promise<void> {
 }
 
 // Set like a script: who speaks is a cue above the line, tools and system notes are stage directions.
-const LABELS: Record<string, string> = { in: '发给 CLI', out: '回答', tool: '工具', err: '错误', sys: '系统' };
+const LABELS: Record<string, string> = { in: '发给 CLI', out: '回答', tool: '工具', info: '信息', warn: '警告', err: '错误', sys: '系统' };
 
 // fresh: it arrived live, so it develops in; history loaded in bulk just appears.
 function appendEntry(e: LogEntry, fresh = false): void {

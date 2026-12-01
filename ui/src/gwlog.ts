@@ -19,7 +19,8 @@ export function initGatewayLog(): void {
     pane.style.setProperty('--log-h', `${v}px`);
     return v;
   };
-  setHeight(Number(load('logHeight')) || 150);
+  const savedHeight = Number(load('logHeight'));
+  if (savedHeight) setHeight(savedHeight);
   const setCollapsed = (c: boolean) => {
     pane.classList.toggle('collapsed', c);
     toggle.textContent = c ? '展开' : '收起';

@@ -1586,7 +1586,7 @@ tr.row:focus-visible {
 
 .split {
   display: grid;
-  grid-template-columns: clamp(300px, 28%, 440px) minmax(0, 1fr);
+  grid-template-columns: clamp(225px, 28%, 440px) minmax(0, 1fr);
   gap: var(--gap);
   flex: 1;
   min-height: 0;
@@ -1676,15 +1676,18 @@ tr.row:focus-visible {
   min-height: 0;
 }
 .split > .detail {
-  padding: 22px 24px 0;
+  --detail-inset: clamp(14px, 2vw, 24px);
+  container: session-detail / inline-size;
+  padding: 22px var(--detail-inset) 0;
+  overflow: auto;
 }
 .split > .detail > .detail {
   flex: 1;
 }
 .detail-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(3, auto);
-  grid-template-areas: "title . . ." "chips chips chips chips";
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "title actions" "chips chips";
   align-items: center;
   gap: 8px;
   flex: none;
@@ -1699,13 +1702,13 @@ tr.row:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.detail-head .row-buttons {
+.detail-head > .row-buttons {
   grid-area: chips;
-  flex: none;
   gap: 6px;
 }
-.detail-head > .spacer {
-  display: none;
+.detail-head > .detail-actions {
+  grid-area: actions;
+  justify-content: flex-end;
 }
 
 .chip {
@@ -1723,11 +1726,16 @@ tr.row:focus-visible {
   text-transform: lowercase;
 }
 
-/* figures first, what they count beneath them: balanced 4-column bento grid (4 metrics + 2 wide info tiles) */
+/* The detail pane sets the number of columns, including when the process list takes part of the window. */
 .facts {
+  --fact-gap: 11px;
+  --fact-padding: 13px 16px 14px;
+  --fact-value-gap: 8px;
+  --fact-number-size: 26px;
+  --fact-metric-size: 20px;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 11px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fact-gap);
   flex: none;
   margin: 18px 0 0;
   padding: 0;
@@ -1738,9 +1746,9 @@ tr.row:focus-visible {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--fact-value-gap);
   min-width: 0;
-  padding: 13px 16px 14px;
+  padding: var(--fact-padding);
   overflow: hidden;
   border-radius: var(--r-row);
   background:
@@ -1785,8 +1793,8 @@ tr.row:focus-visible {
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 3px 8px;
   margin-bottom: 0;
   color: var(--ink-2);
   font-size: 12px;
@@ -1810,6 +1818,7 @@ tr.row:focus-visible {
 }
 .facts .fact-sub {
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   padding: 1px 8px;
   border-radius: 999px;
@@ -1824,31 +1833,23 @@ tr.row:focus-visible {
 .facts dd {
   position: relative;
   margin: 0;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--ink);
   font: 550 14px/1.45 var(--sans);
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .facts .num dd {
-  font: 700 26px/1.05 var(--figure);
+  font: 700 var(--fact-number-size)/1.05 var(--figure);
   letter-spacing: -0.015em;
 }
 .facts .metric dd {
-  font: 650 20px/1.25 var(--figure);
+  font: 650 var(--fact-metric-size)/1.25 var(--figure);
   letter-spacing: -0.01em;
 }
 .facts .num dd small {
   margin-left: 4px;
   color: var(--ink-3);
   font: 550 12px var(--sans);
-}
-.facts .wide {
-  grid-column: span 2;
-}
-.facts .full {
-  grid-column: 1 / -1;
 }
 .facts .fact-model dd {
   color: color-mix(in srgb, var(--accent) 42%, var(--ink));
@@ -1884,18 +1885,43 @@ tr.row:focus-visible {
   color: color-mix(in srgb, var(--accent-2) 62%, var(--ink));
 }
 
-@media (max-width: 1120px) {
+@container session-detail (min-width: 560px) {
   .facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container session-detail (min-width: 710px) {
+  .facts {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .facts .wide {
+    grid-column: span 2;
+  }
+}
+@container session-detail (min-width: 1100px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) repeat(2, minmax(0, 1fr)) minmax(0, 1.4fr) minmax(0, 2.3fr);
+  }
+  .facts .wide {
+    grid-column: auto;
+  }
+}
+@container session-detail (max-width: 410px) {
+  .detail-head {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "title" "chips" "actions";
+  }
+  .detail-head > .detail-actions {
+    justify-content: flex-start;
   }
 }
 
 /* what the process received and said: a timeline */
 .output {
   flex: 1;
-  min-height: 0;
-  margin: 0 -24px;
-  padding: 22px 24px 26px;
+  min-height: 96px;
+  margin: 0 calc(-1 * var(--detail-inset));
+  padding: 18px var(--detail-inset) 22px;
   overflow: auto;
   user-select: text;
   -webkit-mask: linear-gradient(to bottom, transparent, #000 22px);
@@ -1976,6 +2002,13 @@ tr.row:focus-visible {
 }
 .entry.err .text {
   color: var(--danger);
+}
+.entry.warn .label {
+  background: var(--warn-weak);
+  color: var(--warn);
+}
+.entry.warn .text {
+  color: var(--warn);
 }
 .entry.live .label {
   background: var(--live-weak);
@@ -2810,7 +2843,7 @@ tr.row:focus-visible {
 /* ---- the gateway log: a dark pane of glass along the bottom ---- */
 
 .gwlog {
-  --log-h: 160px;
+  --log-h: 150px;
   position: relative;
   z-index: 2;
   display: flex;
@@ -3075,6 +3108,12 @@ dialog[data-closing]::backdrop {
     grid-area: auto;
   }
 }
+@media (max-width: 760px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: clamp(78px, 12vh, 120px) minmax(0, 1fr);
+  }
+}
 @media (max-height: 780px) {
   .page {
     padding-top: calc(var(--head) + 12px);
@@ -3090,33 +3129,18 @@ dialog[data-closing]::backdrop {
   .split > .detail {
     padding-top: 16px;
   }
-  /* the figures become one strip that scrolls sideways, so the live output keeps its room */
+  #app[data-page="sessions"] .gwlog {
+    --log-h: clamp(92px, calc(100dvh - 530px), 150px);
+  }
+}
+@media (max-width: 760px), (max-height: 780px) {
   .facts {
-    display: flex;
-    margin: 12px -24px 0;
-    padding: 0 24px 2px;
-    gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-mask: linear-gradient(to right, #000 calc(100% - 40px), transparent);
-  }
-  .facts::-webkit-scrollbar {
-    display: none;
-  }
-  .facts > div {
-    flex: none;
-    min-width: 112px;
-    max-width: 320px;
-    padding: 8px 12px;
-  }
-  .facts .num dd {
-    font-size: 20px;
-  }
-  .facts .metric dd {
-    font-size: 16px;
-  }
-  .gwlog {
-    --log-h: 136px;
+    --fact-gap: 8px;
+    --fact-padding: 8px 12px;
+    --fact-value-gap: 5px;
+    --fact-number-size: 20px;
+    --fact-metric-size: 16px;
+    margin-top: 12px;
   }
 }
 

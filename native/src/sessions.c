@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <wctype.h>
 
 #define LOG_LIMIT 200
 #define KEEP_EXITED 8
@@ -701,18 +702,42 @@ static void quote_arg(Buf *b, const char *a) {
   buf_putc(b, '"');
 }
 
-// The parent's environment without the variables the CLI must not see.
-static wchar_t *child_env(bool stripQQ, bool managedAgy) {
+static const wchar_t *proxy_value_start(const wchar_t *value) {
+  while (iswspace(*value)) value++;
+  return value;
+}
+
+static bool has_http_proxy(const wchar_t *name) {
+  wchar_t value[2048];
+  DWORD n = GetEnvironmentVariableW(name, value, ARRAYSIZE(value));
+  if (!n || n >= ARRAYSIZE(value)) return false;
+  const wchar_t *url = proxy_value_start(value);
+  return _wcsnicmp(url, L"http://", 7) == 0 || _wcsnicmp(url, L"https://", 8) == 0;
+}
+
+static bool is_socks_proxy(const wchar_t *value) {
+  const wchar_t *url = proxy_value_start(value);
+  return _wcsnicmp(url, L"socks://", 8) == 0 || _wcsnicmp(url, L"socks4://", 9) == 0 ||
+         _wcsnicmp(url, L"socks4a://", 10) == 0 || _wcsnicmp(url, L"socks5://", 9) == 0 ||
+         _wcsnicmp(url, L"socks5h://", 10) == 0;
+}
+
+// Build a child-only environment. Harness diagnoses ALL_PROXY even when HTTP(S)_PROXY takes precedence.
+static wchar_t *child_env(bool stripQQ, bool managedAgy, bool isAcp) {
   wchar_t *all = GetEnvironmentStringsW();
+  bool maskSocksFallback = isAcp && (has_http_proxy(L"HTTP_PROXY") || has_http_proxy(L"HTTPS_PROXY"));
   size_t cap = 4096, len = 0;
   wchar_t *out = xmalloc(cap * sizeof *out);
   for (wchar_t *p = all; *p; p += wcslen(p) + 1) {
-    size_t n = wcslen(p);
     bool drop = _wcsnicmp(p, L"CLAUDECODE=", 11) == 0 || _wcsnicmp(p, L"CLAUDE_CODE_", 12) == 0 ||
                 _wcsnicmp(p, L"QQ_BOT_MANAGED_AGY=", 19) == 0 || (stripQQ && _wcsnicmp(p, L"QQ_", 3) == 0);
     if (drop) continue;
+    const wchar_t *entry = p;
+    if (maskSocksFallback && _wcsnicmp(p, L"ALL_PROXY=", 10) == 0 && is_socks_proxy(p + 10))
+      entry = L"ALL_PROXY="; // An inherited blank also masks the fallback in Harness's .env layers.
+    size_t n = wcslen(entry);
     while (len + n + 2 > cap) out = xrealloc(out, (cap *= 2) * sizeof *out);
-    memcpy(out + len, p, (n + 1) * sizeof *out);
+    memcpy(out + len, entry, (n + 1) * sizeof *out);
     len += n + 1;
   }
   if (managedAgy) {
@@ -757,7 +782,7 @@ static bool spawn_process(Session *s, const SpawnSpec *sp, char **err) {
   PROCESS_INFORMATION pi = {0};
   if (ok) {
     HANDLE inherit[] = {inR, outW, errW};
-    wchar_t *command = u8_to_w(cmd.p), *cwd = u8_to_w(sp->cwd), *env = child_env(sp->stripQQ, sp->managedAgy);
+    wchar_t *command = u8_to_w(cmd.p), *cwd = u8_to_w(sp->cwd), *env = child_env(sp->stripQQ, sp->managedAgy, s->isAcp);
     ok = SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0) && SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0) &&
          SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0) &&
          start_in_job(job, NULL, command, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env, cwd, inherit, &pi);
@@ -830,17 +855,36 @@ static void stdout_task(void *p) {
   session_unref(s);
 }
 
+static void stderr_log_line(Session *s, const char *line) {
+  if (!line || !*line) return;
+  size_t mark = tmp_mark();
+  const char *text = ttrim_end(line);
+  if (*text) {
+    const char *kind = "err";
+    if (s->isAcp) {
+      const char *lower = tlower(ttrim_start(text));
+      if (strstr(lower, "] model listing from ")) kind = strstr(lower, " loaded ") ? "info" : "warn";
+      else if (str_starts(lower, "dsh: ") && strstr(lower, "proxy")) kind = "warn";
+      else if (str_starts(lower, "warn") || strstr(lower, "] warn")) kind = "warn";
+      else if (!str_starts(lower, "error") && !str_starts(lower, "fatal") &&
+               !str_starts(lower, "uncaught") && !strstr(lower, "] error")) kind = "info";
+    }
+    add_log(s, kind, text);
+  }
+  tmp_release(mark);
+}
+
 static void stderr_task(void *p) {
   Session *s = p;
   char chunk[8192];
+  Buf line = {0};
   for (;;) {
     DWORD got = 0;
     rt_yield_begin();
     BOOL ok = ReadFile(s->stderrR, chunk, sizeof chunk, &got, NULL);
     rt_yield_end();
     if (!ok || !got) break;
-    char *text = tndup(chunk, got);
-    buf_puts(&s->errTail, text);
+    buf_put(&s->errTail, chunk, got);
     if (s->errTail.len > 2000) { // keep the last 2000 bytes, starting at a character boundary
       size_t cut = s->errTail.len - 2000;
       while (cut < s->errTail.len && ((unsigned char)s->errTail.p[cut] & 0xC0) == 0x80) cut++;
@@ -848,9 +892,20 @@ static void stderr_task(void *p) {
       s->errTail.len -= cut;
       s->errTail.p[s->errTail.len] = 0;
     }
-    for (char *l = strtok(text, "\r\n"); l; l = strtok(NULL, "\r\n")) add_log(s, "err", l);
-    tmp_reset();
+    for (const char *start = chunk, *end = chunk + got; start < end;) {
+      const char *nl = memchr(start, '\n', (size_t)(end - start));
+      size_t available = (size_t)((nl ? nl : end) - start);
+      size_t room = sizeof chunk - line.len;
+      if (room && available) buf_put(&line, start, available < room ? available : room);
+      if (!nl) break;
+      stderr_log_line(s, line.p);
+      line.len = 0;
+      if (line.p) line.p[0] = 0;
+      start = nl + 1;
+    }
   }
+  stderr_log_line(s, line.p);
+  buf_free(&line);
   CloseHandle(s->stderrR);
   s->stderrR = NULL;
   session_unref(s);
@@ -1114,6 +1169,25 @@ static void ensure_deepseek_agents_md(const char *ws) {
   file_write(path, rules, sizeof rules - 1);
 }
 
+// An explicit official route also limits Harness model discovery to that route.
+static bool dsh_provider_patch(SpawnSpec *sp, const char *provider, char **err) {
+  bool account = str_eq(provider, "deepseek-account");
+  if (!account && !str_eq(provider, "deepseek-official")) return true;
+  char *path = tkeep(data_path(account ? "dsh-acp-account.patch.yml" : "dsh-acp-official.patch.yml"));
+  char *patch = tfmt("- id: %s\n  disabled: true\n- id: acp\n  config:\n    provider: %s\n    model: deepseek-flash\n",
+                     account ? "llm-deepseek" : "llm-deepseek-account", provider);
+  char *previous = file_read_limited(path, NULL, 4096);
+  bool ok = (previous && str_eq(previous, patch)) || file_write_atomic(path, patch, strlen(patch));
+  free(previous);
+  if (!ok) {
+    *err = tfmt("无法写入 DeepSeek Harness 启动配置：%s", path);
+    return false;
+  }
+  add_arg(sp, "--patch");
+  add_arg(sp, path);
+  return true;
+}
+
 static bool dsh_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err) {
   ClaudeModelInfo info;
   if (!deepseek_model_info(s->model, &info)) {
@@ -1139,7 +1213,7 @@ static bool dsh_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **
   sp->stripQQ = true;
   add_arg(sp, "--profile");
   add_arg(sp, "acp");
-  return true;
+  return dsh_provider_patch(sp, cfg->dshProvider, err);
 }
 
 // ---------------------------------------------------------------------------------------------

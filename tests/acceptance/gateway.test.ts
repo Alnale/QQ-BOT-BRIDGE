@@ -19,7 +19,12 @@ const buttonsOf = (c: { body: any }): any[] => c.body.keyboard.content.rows.flat
 
 before(async () => {
   h.apiResponse = (call) => (call.url === '/token' ? { access_token: 'verified-token', expires_in: 7200 } : undefined);
-  await h.start();
+  await h.start({
+    DSH_PROVIDER: 'deepseek-account',
+    ALL_PROXY: 'socks5h://127.0.0.1:1080',
+    HTTP_PROXY: 'http://127.0.0.1:8888',
+    HTTPS_PROXY: 'http://127.0.0.1:8888',
+  });
   const identify = await h.ready();
   assert.equal(identify.d.intents, 1 << 25);
 });
@@ -197,6 +202,24 @@ test('DeepSeek runs natively on dsh ACP: model, reasoning effort, MCP mount, ses
   assert.equal(first.model, '["deepseek-account","deepseek-flash"]');
   assert.equal(first.effort, 'high');
   assert.equal(first.mcpCount, 1);
+  assert.match(first.launchPatch, /id: llm-deepseek\n  disabled: true[\s\S]*provider: deepseek-account/);
+  assert.equal(first.allProxy, '');
+  assert.equal(first.httpsProxy, 'http://127.0.0.1:8888');
+  const sessions: any[] = await getJson('/api/sessions');
+  const session = sessions.find((s) => s.backend === 'deepseek' && s.pid === first.pid);
+  assert.ok(session);
+  const logPath = `/api/sessions/${session.id}/log`;
+  let log: any[] = await getJson(logPath);
+  const deadline = Date.now() + 8000;
+  while (!log.some((e) => e.text === 'Error: example CLI failure') && Date.now() < deadline) {
+    await sleep(50);
+    log = await getJson(logPath);
+  }
+  assert.deepEqual(log.filter((e) => e.text.startsWith('[llm-deepseek-account]')).map((e) => [e.kind, e.text]), [
+    ['info', '[llm-deepseek-account] model listing from example loaded 2 model(s), skipped 0 row(s)'],
+    ['warn', '[llm-deepseek-account] model listing from example failed; using the bundled catalog'],
+  ]);
+  assert.equal(log.find((e) => e.text === 'Error: example CLI failure')?.kind, 'err');
   // Changing only the tier resumes the same DeepSeek session on the new reasoning effort.
   c2c('m-ds-eff', '/effort low');
   await h.waitFor(() => chatModel() === 'deepseek-flash-low', 8000, 'deepseek low');
