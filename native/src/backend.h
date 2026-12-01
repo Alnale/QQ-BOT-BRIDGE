@@ -15,7 +15,7 @@ typedef struct {
   double currentUserSeq;                                 // Gemini: the history seq of this message
 } Turn;
 
-// Resident CLI processes ("agy" / "claude").
+// Resident CLI processes ("agy" / "claude" / "deepseek").
 bool cli_is_busy(const char *chatKey, const char *backend);
 bool cli_stop_busy(const char *chatKey, const char *backend);     // kills the running turn; true if there was one
 char *cli_resident_label(const char *chatKey, const char *backend);  // for /status
@@ -23,6 +23,7 @@ char *cli_resident_label(const char *chatKey, const char *backend);  // for /sta
 // Runs one turn on the chat's resident process and delivers the answer. Yields.
 void gemini_run_turn(const Turn *t);
 void claude_dispatch(const Turn *t);
+void deepseek_dispatch(const Turn *t);
 void turns_init(const Config *cfg);   // process policy from console-settings.json, Claude nudge timer
 
 // From the gateway: a short name for a chat (console), and the Claude queue of a chat.

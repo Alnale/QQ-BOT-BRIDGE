@@ -1,6 +1,8 @@
+#include "backend.h"
 #include "instance.h"
 #include "sessions.h"
 #include "fsx.h"
+#include "mcp.h"
 #include "rt.h"
 #include <math.h>
 #include <stdio.h>
@@ -213,6 +215,13 @@ static void claude_parse(const Jv *ev, ParseState *st, Parsed *out) {
 static bool claude_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err);
 static const Adapter CLAUDE = {"claude", claude_spec, claude_encode, claude_parse};
 
+// ---- dsh (DeepSeek Harness via ACP JSON-RPC stdio) ----
+
+static bool dsh_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err);
+static char *dsh_encode(const char *text) { return tdup(text ? text : ""); }
+static void dsh_parse(const Jv *ev, ParseState *st, Parsed *out) { (void)ev; (void)st; (void)out; }
+static const Adapter DSH = {"deepseek", dsh_spec, dsh_encode, dsh_parse};
+
 // ---------------------------------------------------------------------------------------------
 // one session
 // ---------------------------------------------------------------------------------------------
@@ -249,6 +258,10 @@ struct Session {
   Buf errTail;
   bool stdoutDone;
   RtSignal ioSig;
+  // ACP protocol state (DeepSeek Harness `dsh --profile acp`)
+  bool isAcp, acpReady, acpDidResume;
+  int acpNextId, acpStage, acpWaitId;
+  char *acpFail, *acpProvider, *acpApiModel, *acpEffort, *acpCwd;
   struct Session *next; // in the live or the exited list
 };
 
@@ -263,6 +276,11 @@ static void session_unref(Session *s) {
   free(s->label);
   free(s->model);
   free(s->convId);
+  free(s->acpFail);
+  free(s->acpProvider);
+  free(s->acpApiModel);
+  free(s->acpEffort);
+  free(s->acpCwd);
   jv_free(s->exitInfo);
   jv_free(s->log);
   buf_free(&s->errTail);
@@ -346,7 +364,7 @@ static void set_state(Session *s, const char *state) {
 
 static bool is_no_session(const char *detail) {
   char *l = tlower(detail ? detail : "");
-  if (strstr(l, "no conversation found")) return true;
+  if (strstr(l, "no conversation found") || strstr(l, "not resumable") || strstr(l, "unknown session")) return true;
   const char *c = strstr(l, "conversation ");
   return c && strstr(c, "not found");
 }
@@ -392,9 +410,221 @@ static void finish_turn(Session *s, const Parsed *r) {
 #define CLI_OUTPUT_LIMIT (16u * 1024 * 1024)
 static bool session_kill(Session *s, const char *reason);
 
+static void write_stdin_line(Session *s, const char *jsonLine) {
+  HANDLE in;
+  if (!s->stdinW || !DuplicateHandle(GetCurrentProcess(), s->stdinW, GetCurrentProcess(), &in, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
+  char *buf = xasprintf("%s\n", jsonLine);
+  DWORD put = 0, len = (DWORD)strlen(buf);
+  rt_yield_begin();
+  WriteFile(in, buf, len, &put, NULL);
+  CloseHandle(in);
+  rt_yield_end();
+  free(buf);
+}
+
+static void acp_send(Session *s, Jv *msg /*consumed*/) {
+  char *json = jv_stringify(msg, 0);
+  jv_free(msg);
+  if (json) {
+    write_stdin_line(s, json);
+    free(json);
+  }
+}
+
+static void acp_start_handshake(Session *s) {
+  s->acpNextId = 1;
+  s->acpStage = 0;
+  s->acpWaitId = 1;
+  Jv *req = jv_obj(), *params = jv_obj();
+  jv_sets(req, "jsonrpc", "2.0");
+  jv_setn(req, "id", 1);
+  jv_sets(req, "method", "initialize");
+  jv_setn(params, "protocolVersion", 1);
+  jv_set(req, "params", params);
+  acp_send(s, req);
+}
+
+static char *acp_pick_provider(const Jv *configOptions, const char *wantedProvider, const char *apiModel) {
+  if (wantedProvider && *wantedProvider) return tdup(wantedProvider);
+  const char *firstMatch = NULL;
+  const char *officialMatch = NULL;
+  for (size_t i = 0; i < jv_len(configOptions); i++) {
+    const Jv *opt = jv_at(configOptions, i);
+    if (!str_eq(jv_gets(opt, "id", ""), "model")) continue;
+    const Jv *groups = jv_get(opt, "options");
+    for (size_t g = 0; g < jv_len(groups); g++) {
+      const Jv *grp = jv_at(groups, g);
+      const char *groupId = jv_gets(grp, "group", "");
+      const Jv *entries = jv_get(grp, "options");
+      char *needle = tfmt("[\"%s\",\"%s\"]", groupId, apiModel);
+      for (size_t k = 0; k < jv_len(entries); k++) {
+        if (!str_eq(jv_gets(jv_at(entries, k), "value", ""), needle)) continue;
+        if (str_eq(groupId, "deepseek-account")) return tdup(groupId);
+        if (str_eq(groupId, "deepseek-official")) officialMatch = groupId;
+        if (!firstMatch) firstMatch = groupId;
+      }
+    }
+  }
+  if (officialMatch) return tdup(officialMatch);
+  if (firstMatch) return tdup(firstMatch);
+  return tdup("deepseek-account");
+}
+
+static bool acp_has_reasoning(const Jv *configOptions) {
+  for (size_t i = 0; i < jv_len(configOptions); i++)
+    if (str_eq(jv_gets(jv_at(configOptions, i), "id", ""), "reasoning_effort")) return true;
+  return false;
+}
+
+static Jv *acp_mcp_servers(void) {
+  Jv *servers = jv_arr();
+  const char *url = mcp_url();
+  const char *tok = mcp_token();
+  if (url && *url && tok && *tok) {
+    Jv *srv = jv_obj(), *hdrs = jv_arr(), *auth = jv_obj();
+    jv_sets(srv, "type", "http");
+    jv_sets(srv, "name", "qq-bot");
+    jv_sets(srv, "url", tfmt("%s?client=deepseek", url));
+    jv_sets(auth, "name", "Authorization");
+    jv_sets(auth, "value", tfmt("Bearer %s", tok));
+    jv_push(hdrs, auth);
+    jv_set(srv, "headers", hdrs);
+    jv_push(servers, srv);
+  }
+  return servers;
+}
+
+static void acp_handle_event(Session *s, const Jv *ev, Parsed *r) {
+  const char *method = jv_gets(ev, "method", NULL);
+  const Jv *idv = jv_get(ev, "id");
+  // Server -> client request (e.g. session/request_permission)
+  if (method && idv) {
+    Jv *resp = jv_obj();
+    jv_sets(resp, "jsonrpc", "2.0");
+    jv_set(resp, "id", jv_clone(idv));
+    if (str_eq(method, "session/request_permission")) {
+      Jv *res = jv_obj(), *out = jv_obj();
+      jv_sets(out, "outcome", "selected");
+      jv_sets(out, "optionId", "allow-once");
+      jv_set(res, "outcome", out);
+      jv_set(resp, "result", res);
+      add_log(s, "sys", "自动批准 DeepSeek 工具权限");
+    } else {
+      Jv *err = jv_obj();
+      jv_setn(err, "code", -32601);
+      jv_sets(err, "message", "method not supported");
+      jv_set(resp, "error", err);
+    }
+    acp_send(s, resp);
+    return;
+  }
+  // Notification (session/update)
+  if (method && !idv) {
+    if (str_eq(method, "session/update")) {
+      const Jv *up = jv_get(jv_get(ev, "params"), "update");
+      const char *kind = jv_gets(up, "sessionUpdate", "");
+      if (str_eq(kind, "agent_message_chunk")) {
+        const Jv *content = jv_get(up, "content");
+        const char *txt = jv_gets(content, "text", NULL);
+        if (str_eq(jv_gets(content, "type", ""), "text") && txt && *txt) r->text = tdup(txt);
+      } else if (str_eq(kind, "tool_call")) {
+        const char *title = jv_gets(up, "title", NULL);
+        if (title && *title) r->tool = tfmt("工具：%s", title);
+      }
+    }
+    return;
+  }
+  // Response to our request
+  if (!idv || !jv_is(idv, JV_NUM) || (int)idv->n != s->acpWaitId) return;
+  const Jv *err = jv_get(ev, "error");
+  if (err && jv_is(err, JV_OBJ)) {
+    const char *msg = jv_gets(err, "message", "ACP error");
+    if (!s->acpReady) {
+      free(s->acpFail);
+      s->acpFail = s->acpStage == 1 && s->acpDidResume
+                       ? xasprintf("session is not resumable (%s)", msg)
+                       : xstrdup(msg);
+      rt_signal(&s->ioSig);
+    } else {
+      r->hasResult = true;
+      r->ok = false;
+      r->error = tdup(msg);
+    }
+    return;
+  }
+  const Jv *res = jv_get(ev, "result");
+  if (s->acpStage == 0) {
+    s->acpStage = 1;
+    s->acpWaitId = ++s->acpNextId;
+    Jv *req = jv_obj(), *params = jv_obj();
+    jv_sets(req, "jsonrpc", "2.0");
+    jv_setn(req, "id", s->acpWaitId);
+    if (s->resume && s->convId && *s->convId) {
+      s->acpDidResume = true;
+      jv_sets(req, "method", "session/resume");
+      jv_sets(params, "sessionId", s->convId);
+    } else {
+      s->acpDidResume = false;
+      jv_sets(req, "method", "session/new");
+    }
+    jv_sets(params, "cwd", s->acpCwd ? s->acpCwd : DATA_DIR);
+    jv_set(params, "mcpServers", acp_mcp_servers());
+    jv_set(req, "params", params);
+    acp_send(s, req);
+  } else if (s->acpStage == 1) {
+    const char *sid = jv_gets(res, "sessionId", NULL);
+    if (sid && *sid) r->init = tdup(sid);
+    const Jv *opts = jv_get(res, "configOptions");
+    char *prov = acp_pick_provider(opts, s->acpProvider, s->acpApiModel ? s->acpApiModel : "deepseek-flash");
+    s->acpStage = 2;
+    s->acpWaitId = ++s->acpNextId;
+    Jv *req = jv_obj(), *params = jv_obj();
+    jv_sets(req, "jsonrpc", "2.0");
+    jv_setn(req, "id", s->acpWaitId);
+    jv_sets(req, "method", "session/set_config_option");
+    jv_sets(params, "sessionId", sid && *sid ? sid : (s->convId ? s->convId : ""));
+    jv_sets(params, "configId", "model");
+    jv_sets(params, "value", tfmt("[\"%s\",\"%s\"]", prov, s->acpApiModel ? s->acpApiModel : "deepseek-flash"));
+    jv_set(req, "params", params);
+    acp_send(s, req);
+  } else if (s->acpStage == 2) {
+    const Jv *opts = jv_get(res, "configOptions");
+    if (s->acpEffort && *s->acpEffort && acp_has_reasoning(opts)) {
+      s->acpStage = 3;
+      s->acpWaitId = ++s->acpNextId;
+      Jv *req = jv_obj(), *params = jv_obj();
+      jv_sets(req, "jsonrpc", "2.0");
+      jv_setn(req, "id", s->acpWaitId);
+      jv_sets(req, "method", "session/set_config_option");
+      jv_sets(params, "sessionId", s->convId ? s->convId : "");
+      jv_sets(params, "configId", "reasoning_effort");
+      jv_sets(params, "value", s->acpEffort);
+      jv_set(req, "params", params);
+      acp_send(s, req);
+    } else {
+      s->acpStage = 4;
+      s->acpReady = true;
+      if (str_eq(s->state, "starting")) set_state(s, "idle");
+      rt_signal(&s->ioSig);
+    }
+  } else if (s->acpStage == 3) {
+    s->acpStage = 4;
+    s->acpReady = true;
+    if (str_eq(s->state, "starting")) set_state(s, "idle");
+    rt_signal(&s->ioSig);
+  } else if (s->acpStage == 4) {
+    const char *stop = jv_gets(res, "stopReason", "end_turn");
+    r->hasResult = true;
+    r->ok = !str_eq(stop, "cancelled");
+    r->resText = NULL; // use accumulated streamed text
+    if (!r->ok) r->error = tdup("本轮已取消");
+  }
+}
+
 static void on_event(Session *s, const Jv *ev) {
   Parsed r = {0};
-  s->ad->parse(ev, &s->ps, &r);
+  if (s->isAcp) acp_handle_event(s, ev, &r);
+  else s->ad->parse(ev, &s->ps, &r);
   if (r.init && !str_eq(r.init, s->convId)) {
     free(s->convId);
     s->convId = xstrdup(r.init);
@@ -670,7 +900,8 @@ static void session_start(Session *s, const Config *cfg) {
   rt_spawn("cli-stdout", stdout_task, s);
   rt_spawn("cli-stderr", stderr_task, s);
   rt_spawn("cli-exit", exit_task, s);
-  if (str_eq(s->state, "starting")) set_state(s, "idle");
+  if (s->isAcp) acp_start_handshake(s);
+  else if (str_eq(s->state, "starting")) set_state(s, "idle");
 }
 
 static bool session_kill(Session *s, const char *reason) {
@@ -739,17 +970,46 @@ static CliResult session_run(Session *s, const CliRunOpts *o) {
   s->lastActiveAt = now_ms();
   set_state(s, "busy");
   add_log(s, "in", o->prompt);
-  if (s->convId && o->onInit) o->onInit(o->ctx, s->convId);
-  char *line = tfmt("%s\n", s->ad->encode(o->prompt));
-  HANDLE in;
-  if (s->stdinW && DuplicateHandle(GetCurrentProcess(), s->stdinW, GetCurrentProcess(), &in, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-    DWORD put = 0;
-    rt_yield_begin();
-    WriteFile(in, line, (DWORD)strlen(line), &put, NULL);
-    CloseHandle(in); // a failed write shows up as the process exiting
-    rt_yield_end();
-  }
   uint64_t deadline = mono_ms() + (uint64_t)(c.timeoutSec * 1000);
+  if (s->isAcp) {
+    while (!s->acpReady && !s->acpFail && !str_eq(s->state, "exited") && !c.finished) {
+      uint64_t seen = s->ioSig.gen;
+      if (s->acpReady || s->acpFail || str_eq(s->state, "exited") || c.finished) break;
+      uint64_t now = mono_ms();
+      if (now >= deadline) {
+        session_kill(s, "timeout");
+        break;
+      }
+      rt_wait(&s->ioSig, seen, (uint32_t)((deadline - now) < 500 ? (deadline - now) : 500));
+    }
+    if (s->acpFail && !c.finished) {
+      char *err = tdup(s->acpFail);
+      add_log(s, "err", tfmt("ACP 初始化失败：%s", err));
+      session_kill(s, "acp_init_failed");
+      finish_current(s, false, is_no_session(err) ? "no_session" : "failed", err, "", s->convId, (double)(now_ms() - c.startedAt));
+    }
+  }
+  if (!c.finished) {
+    if (s->convId && o->onInit) o->onInit(o->ctx, s->convId);
+    if (s->isAcp) {
+      int reqId = ++s->acpNextId;
+      s->acpWaitId = reqId;
+      Jv *req = jv_obj(), *params = jv_obj(), *promptArr = jv_arr(), *block = jv_obj();
+      jv_sets(req, "jsonrpc", "2.0");
+      jv_setn(req, "id", reqId);
+      jv_sets(req, "method", "session/prompt");
+      jv_sets(params, "sessionId", s->convId ? s->convId : "");
+      jv_sets(block, "type", "text");
+      jv_sets(block, "text", o->prompt ? o->prompt : "");
+      jv_push(promptArr, block);
+      jv_set(params, "prompt", promptArr);
+      jv_set(req, "params", params);
+      acp_send(s, req);
+    } else {
+      char *line = s->ad->encode(o->prompt);
+      write_stdin_line(s, line);
+    }
+  }
   bool timedOut = false;
   while (!c.finished) {
     uint64_t seen = c.sig.gen;
@@ -823,12 +1083,71 @@ static bool claude_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char
   return true;
 }
 
+static char *dsh_bin(const Config *cfg) {
+  if (*cfg->dshBin) return cfg->dshBin;
+  wchar_t found[MAX_PATH];
+  if (SearchPathW(NULL, L"dsh.cmd", NULL, MAX_PATH, found, NULL)) {
+    char *cmdPath = tkeep(w_to_u8(found));
+    char *dir = tkeep(path_dirname(cmdPath));
+    char *js = tkeep(path_join(dir, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
+    if (file_exists(js)) return js;
+    return cmdPath;
+  }
+  char *appdata = env_or("APPDATA");
+  if (appdata && *appdata) {
+    char *js = tfmt("%s\\npm\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js", appdata);
+    if (file_exists(js)) return js;
+  }
+  return tdup("dsh");
+}
+
+static void ensure_deepseek_agents_md(const char *ws) {
+  char *path = tkeep(path_join(ws, "AGENTS.md"));
+  if (file_exists(path)) return;
+  static const char rules[] =
+      "# QQ Bot 工作规则（DeepSeek）\n\n"
+      "- 你通过 QQ Bot 网关回复 QQ 私聊或群聊消息。你的最终文字回答会由网关自动发到 QQ，直接写回复内容即可，不要描述发送过程。\n"
+      "- 回复适合手机阅读，简洁自然，少用重型 Markdown 和表格。\n"
+      "- 每条输入以 `[QQ] chat_key=... msg_id=...` 开头。如需发图片/文件/表情包/卡片/定时提醒/访问共享媒体库，可直接使用已挂载的 `qq-bot` MCP 工具（如 `qq_bot_send_media`、`qq_bot_library`、`qq_bot_send_card`、`qq_bot_reply`、`qq_bot_schedule`），参数里的 `chat_key` 和 `msg_id` 填消息头部的值。\n"
+      "- 普通文字回复直接输出即可；若已调用 `qq_bot_reply` 发送文本，则无需重复输出。\n"
+      "- 称呼对方用「你」，不要使用「主人」等称呼。\n";
+  file_write(path, rules, sizeof rules - 1);
+}
+
+static bool dsh_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err) {
+  ClaudeModelInfo info;
+  if (!deepseek_model_info(s->model, &info)) {
+    *err = tfmt("不是 DeepSeek 模型：%s", s->model ? s->model : "null");
+    return false;
+  }
+  char *ws = tkeep(path_join(DATA_DIR, "deepseek-workspace"));
+  mkdirs(ws);
+  mkdirs(MEDIA_DIR);
+  ensure_deepseek_agents_md(ws);
+  Session *mut = (Session *)s;
+  mut->isAcp = true;
+  free(mut->acpProvider);
+  mut->acpProvider = *cfg->dshProvider ? xstrdup(cfg->dshProvider) : NULL;
+  free(mut->acpApiModel);
+  mut->acpApiModel = xstrdup(info.apiModel);
+  free(mut->acpEffort);
+  mut->acpEffort = xstrdup(info.effort);
+  free(mut->acpCwd);
+  mut->acpCwd = xstrdup(ws);
+  sp->bin = dsh_bin(cfg);
+  sp->cwd = ws;
+  sp->stripQQ = true;
+  add_arg(sp, "--profile");
+  add_arg(sp, "acp");
+  return true;
+}
+
 // ---------------------------------------------------------------------------------------------
 // manager
 // ---------------------------------------------------------------------------------------------
 
 static const Adapter *adapter_of(const char *backend) {
-  return str_eq(backend, "agy") ? &AGY : str_eq(backend, "claude") ? &CLAUDE : NULL;
+  return str_eq(backend, "agy") ? &AGY : str_eq(backend, "claude") ? &CLAUDE : str_eq(backend, "deepseek") ? &DSH : NULL;
 }
 
 static char *key_of(const char *backend, const char *chatKey) { return tfmt("%s|%s", backend, chatKey); }

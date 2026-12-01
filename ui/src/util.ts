@@ -71,6 +71,7 @@ export function sessionDot(state: SessionState | string | undefined): HTMLSpanEl
 export function backendText(b: string): string {
   if (b === 'agy') return 'Gemini（agy）';
   if (b === 'claude') return 'Claude（claude）';
+  if (b === 'deepseek') return 'DeepSeek（dsh）';
   if (b === 'client') return '第三方';
   return b;
 }

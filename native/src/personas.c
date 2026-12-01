@@ -10,8 +10,8 @@
 #define NAME_LIMIT 512
 #define TEXT_LIMIT (256 * 1024)
 
-static const char *const target_names[] = {"claude", "gemini", "third-party"};
-static const char *const book_names[] = {"personas.json", "personas-gemini.json", "personas-third-party.json"};
+static const char *const target_names[] = {"claude", "gemini", "deepseek", "third-party"};
+static const char *const book_names[] = {"personas.json", "personas-gemini.json", "personas-deepseek.json", "personas-third-party.json"};
 
 static const char *book_path(PersonaTarget target) { return tkeep(data_path(book_names[target])); }
 

@@ -6,10 +6,10 @@
 
 #define HISTORY_LIMIT 24
 
-static char *store_file(void) { return tkeep(data_path("claude-state.json")); }
+static char *store_file(const char *name) { return tkeep(data_path(name)); }
 
-static Jv *store_read(void) {
-  Jv *s = json_read_file(store_file());
+static Jv *store_read(const char *fileName) {
+  Jv *s = json_read_file(store_file(fileName));
   if (!jv_is(s, JV_OBJ)) { jv_free(s); s = jv_obj(); }
   if (!jv_is(jv_get(s, "chats"), JV_OBJ)) jv_set(s, "chats", jv_obj());
   return s;
@@ -27,40 +27,42 @@ static Jv *chat_of(Jv *state, const char *chatKey) {
   return jv_set(chats, chatKey, c);
 }
 
-Jv *claude_store_get(const char *chatKey) {
-  Jv *s = store_read();
+static Jv *store_get_from(const char *fileName, const char *chatKey) {
+  Jv *s = store_read(fileName);
   Jv *c = jv_clone(chat_of(s, chatKey));
   jv_free(s);
   return c;
 }
 
 typedef struct {
+  const char *fileName;
   FileLock *lock;
   Jv *state;
 } Edit;
 
-static Edit edit_begin(void) {
-  Edit e = {.lock = flock_acquire(store_file())};
-  if (e.lock) e.state = json_read_for_update(store_file(), JV_OBJ, NULL);
+static Edit edit_begin(const char *fileName) {
+  const char *path = store_file(fileName);
+  Edit e = {.fileName = fileName, .lock = flock_acquire(path)};
+  if (e.lock) e.state = json_read_for_update(path, JV_OBJ, NULL);
   if (e.state) jv_child(e.state, "chats");
   else flock_release(e.lock);
   return e;
 }
 
 static bool edit_end(Edit *e) {
-  bool saved = json_write_atomic(store_file(), e->state);
+  bool saved = json_write_atomic(store_file(e->fileName), e->state);
   jv_free(e->state);
   flock_release(e->lock);
   return saved;
 }
 
 // New epoch: a turn still running from before the reset can no longer write into the chat.
-bool claude_store_reset(const char *chatKey) {
-  Edit e = edit_begin();
+static bool store_reset_in(const char *fileName, const char *backend, const char *chatKey) {
+  Edit e = edit_begin(fileName);
   if (!e.state) return false;
   Jv *c = chat_of(e.state, chatKey);
   int64_t epoch = jv_geti(c, "epoch", 0);
-  if (!history_record(chatKey, "claude", epoch, jv_get(c, "history"), NULL)) {
+  if (!history_record(chatKey, backend, epoch, jv_get(c, "history"), NULL)) {
     jv_free(e.state);
     flock_release(e.lock);
     return false;
@@ -73,8 +75,8 @@ bool claude_store_reset(const char *chatKey) {
 }
 
 // A session started ahead of the first message: its first turn still gets the last `carry` turns.
-bool claude_store_prepare(const char *chatKey, const char *model, const char *convId, int carry) {
-  Edit e = edit_begin();
+static bool store_prepare_in(const char *fileName, const char *chatKey, const char *model, const char *convId, int carry) {
+  Edit e = edit_begin(fileName);
   if (!e.state) return false;
   Jv *c = chat_of(e.state, chatKey);
   Jv *sess = jv_obj();
@@ -86,14 +88,14 @@ bool claude_store_prepare(const char *chatKey, const char *model, const char *co
 }
 
 // Records a finished turn and marks the model's session as having seen everything so far.
-bool claude_store_commit(const char *chatKey, double epoch, const char *model, const char *convId, Jv *turns, bool recordReply) {
-  Edit e = edit_begin();
+static bool store_commit_in(const char *fileName, const char *backend, const char *chatKey, double epoch, const char *model, const char *convId, Jv *turns, bool recordReply) {
+  Edit e = edit_begin(fileName);
   if (!e.state) { jv_free(turns); return false; }
   Jv *c = chat_of(e.state, chatKey);
   bool ok = jv_getn(c, "epoch", 0) == epoch;
   if (ok) {
     Jv *hist = jv_child_arr(c, "history");
-    if (recordReply) history_record(chatKey, "claude", (int64_t)epoch, hist, jv_at(turns, 1));
+    if (recordReply) history_record(chatKey, backend, (int64_t)epoch, hist, jv_at(turns, 1));
     for (size_t i = 0; i < jv_len(turns); i++) {
       double seq = jv_getn(c, "seq", 0) + 1;
       jv_setn(c, "seq", seq);
@@ -114,6 +116,24 @@ bool claude_store_commit(const char *chatKey, double epoch, const char *model, c
   }
   jv_free(turns);
   return ok;
+}
+
+Jv *claude_store_get(const char *chatKey) { return store_get_from("claude-state.json", chatKey); }
+bool claude_store_reset(const char *chatKey) { return store_reset_in("claude-state.json", "claude", chatKey); }
+bool claude_store_prepare(const char *chatKey, const char *model, const char *convId, int carry) {
+  return store_prepare_in("claude-state.json", chatKey, model, convId, carry);
+}
+bool claude_store_commit(const char *chatKey, double epoch, const char *model, const char *convId, Jv *turns, bool recordReply) {
+  return store_commit_in("claude-state.json", "claude", chatKey, epoch, model, convId, turns, recordReply);
+}
+
+Jv *deepseek_store_get(const char *chatKey) { return store_get_from("deepseek-state.json", chatKey); }
+bool deepseek_store_reset(const char *chatKey) { return store_reset_in("deepseek-state.json", "deepseek", chatKey); }
+bool deepseek_store_prepare(const char *chatKey, const char *model, const char *convId, int carry) {
+  return store_prepare_in("deepseek-state.json", chatKey, model, convId, carry);
+}
+bool deepseek_store_commit(const char *chatKey, double epoch, const char *model, const char *convId, Jv *turns, bool recordReply) {
+  return store_commit_in("deepseek-state.json", "deepseek", chatKey, epoch, model, convId, turns, recordReply);
 }
 
 char *build_claude_prompt(const PromptParts *p) {

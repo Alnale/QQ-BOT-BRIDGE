@@ -171,11 +171,29 @@ static void check_task(void *arg) {
   g_checkedAt = now_ms();
 }
 
+static void cleanup_old_backups(const char *dir) {
+  wchar_t *pattern = u8_to_w(join(dir, "QQBot.previous-*.exe"));
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW(pattern, &fd);
+  free(pattern);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    char *name = tkeep(w_to_u8(fd.cFileName));
+    wchar_t *path = u8_to_w(join(dir, name));
+    DeleteFileW(path); // best-effort: still-running companion binaries stay until a later boot
+    free(path);
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+}
+
 void update_boot(void) {
   Jv *settings = json_read_file(tkeep(data_path("update-settings.json")));
   g_enabled = !jv_has(settings, "automatic") || jv_getb(settings, "automatic");
   jv_free(settings);
-  if (!install_dir()) { g_status = "unsupported-location"; return; }
+  const char *install = install_dir();
+  if (!install) { g_status = "unsupported-location"; return; }
+  cleanup_old_backups(join(install, UPDATE_DIR));
   rt_after("update-startup", 15000, check_task, NULL);
   rt_every("update-periodic", CHECK_INTERVAL, check_task, NULL);
 }
@@ -260,6 +278,51 @@ void update_prepare_exit(void) {
   jv_free(manifest);
 }
 
+// Windows rejects overwriting a running executable in place (e.g. when a background `QQBot.exe mcp-stdio`
+// process is still alive), but allows renaming it on the same volume. Move the old binary aside first,
+// then move the verified release into place, rolling back if the second move fails.
+static bool replace_executable(const char *dir, const char *release, DWORD *errOut) {
+  wchar_t *installed = u8_to_w(join(tkeep(path_dirname(dir)), "QQBot.exe"));
+  wchar_t *previous = u8_to_w(join(dir, "QQBot.previous.exe"));
+  wchar_t *next = u8_to_w(release);
+  wchar_t *backup = NULL;
+  DWORD lastErr = 0;
+  bool ok = false;
+
+  for (int attempt = 0; attempt < 6; attempt++) {
+    if (attempt > 0) Sleep(80);
+    if (MoveFileExW(installed, previous, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      backup = previous;
+      break;
+    }
+    lastErr = GetLastError();
+    // If QQBot.previous.exe is itself still running from an earlier update, park this one under a unique name.
+    wchar_t *unique = u8_to_w(join(dir, tfmt("QQBot.previous-%lld-%d.exe", (long long)now_ms(), attempt)));
+    if (MoveFileExW(installed, unique, MOVEFILE_WRITE_THROUGH)) {
+      backup = unique;
+      break;
+    }
+    lastErr = GetLastError();
+    free(unique);
+    if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_ACCESS_DENIED) break;
+  }
+
+  if (backup) {
+    if (MoveFileExW(next, installed, MOVEFILE_WRITE_THROUGH)) {
+      ok = true;
+    } else {
+      lastErr = GetLastError();
+      MoveFileExW(backup, installed, MOVEFILE_WRITE_THROUGH);
+    }
+    if (backup != previous) free(backup);
+  }
+  if (errOut) *errOut = lastErr;
+  free(next);
+  free(previous);
+  free(installed);
+  return ok;
+}
+
 int update_apply(const char *parentHandle) {
   const char *exe = module_file();
   if (!exe || _stricmp(tkeep(path_basename(exe)), "helper.exe")) return 2;
@@ -274,22 +337,17 @@ int update_apply(const char *parentHandle) {
   const char *release = join(dir, "release.exe");
   bool ok = verify_file(release, manifest);
   jv_free(manifest);
-  if (ok) {
-    wchar_t *installed = u8_to_w(join(tkeep(path_dirname(dir)), "QQBot.exe"));
-    wchar_t *previous = u8_to_w(join(dir, "QQBot.previous.exe"));
-    wchar_t *next = u8_to_w(release);
-    ok = CopyFileW(installed, previous, FALSE) && MoveFileExW(next, installed, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    free(next);
-    free(previous);
-    free(installed);
-  }
+  DWORD err = 0;
+  if (ok) ok = replace_executable(dir, release, &err);
   const char *failure = join(dir, "install-failed.txt");
   if (ok) {
     file_remove(failure);
     file_remove(join(dir, "pending.json"));
+    cleanup_old_backups(dir);
   } else {
-    static const char message[] = "Update verification or replacement failed";
-    file_write(failure, message, sizeof message - 1);
+    char *message = err ? tfmt("Update replacement failed (error %lu)", (unsigned long)err)
+                        : tdup("Update verification or replacement failed");
+    file_write(failure, message, strlen(message));
   }
   return ok ? 0 : 1;
 }

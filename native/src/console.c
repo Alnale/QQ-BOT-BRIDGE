@@ -645,6 +645,16 @@ static Jv *warm_chat(const char *chatKey) {
     CliRunOpts o = {.backend = "claude", .chatKey = chatKey, .model = model, .convId = convId, .resume = existing != NULL, .cfg = cfg, .label = label};
     info = cli_warm(&o);
     jv_free(store);
+  } else if (str_eq(backend, "deepseek")) {
+    ClaudeModelInfo di;
+    deepseek_model_info(model, &di);
+    Jv *store = deepseek_store_get(chatKey);
+    Jv *existing = jv_get(jv_get(store, "sessions"), di.sessionKey);
+    const char *ec = jv_gets(existing, "convId", NULL);
+    bool resume = ec && *ec;
+    CliRunOpts o = {.backend = "deepseek", .chatKey = chatKey, .model = model, .convId = resume ? ec : NULL, .resume = resume, .fresh = !resume, .cfg = cfg, .label = label};
+    info = cli_warm(&o);
+    jv_free(store);
   } else {
     const char *modelKey = model_session_key(model);
     Jv *byModel = jv_get(jv_get(jv_get(state, "chats"), chatKey), "conversationsByModel");

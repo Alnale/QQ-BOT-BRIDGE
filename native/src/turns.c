@@ -355,6 +355,136 @@ static bool reply_in_chat(const Turn *t, const char *content, bool isErrorNotice
 
 void claude_dispatch(const Turn *t) { claude_dispatch_with(t, reply_in_chat); }
 
+// ---- DeepSeek (DeepSeek Harness via ACP) ----
+
+static bool deepseek_reply_in_chat(const Turn *t, const char *content, bool isErrorNotice) {
+  if (t->msgId && ledger_flag(t->msgId, "textReplied")) return true;
+  SendOpts o = {.chatKey = t->chatKey, .msgId = t->msgId, .noRecordHistory = true, .senderName = "DeepSeek", .content = content, .cfg = t->cfg};
+  QErr e = {0};
+  Jv *sent = qq_send(&o, &e);
+  if (!sent) {
+    if (isErrorNotice) log_line("ERROR", "Failed to send DeepSeek error notice back to QQ", e.message);
+    else log_line("ERROR", tfmt("Failed to deliver DeepSeek reply for %s", t->chatKey), e.message);
+    return false;
+  }
+  if (!isErrorNotice && jv_getb(sent, "deferred"))
+    log_line("INFO", tfmt("DeepSeek reply for %s deferred (%d chunk(s)) until next message", t->chatKey, (int)jv_getn(sent, "deferredChunks", 0)), NULL);
+  jv_free(sent);
+  return true;
+}
+
+static CliResult deepseek_attempt(const Turn *t, const char *convId, bool resume, const Jv *history, Streamer *streamer) {
+  log_line("INFO", tfmt("Routing %s -> DeepSeek %s (%s, resume=%s, carryover=%zu, stream=%s)", t->chatKey, convId ? convId : "new", t->model,
+                        resume ? "true" : "false", jv_len(history), streamer ? "true" : "false"),
+           NULL);
+  PromptParts pp = {.type = t->type, .senderLabel = t->senderLabel, .senderRole = t->senderRole, .text = t->text, .localMedia = t->localMedia,
+                    .quotedMessage = t->quotedMessage, .history = history, .groupContext = t->groupContext};
+  Jv *card = persona_active(PERSONA_DEEPSEEK);
+  const char *ptext = jv_gets(card, "text", "");
+  const char *persona = *ptext ? tfmt("[DeepSeek 人设]\n%s\n[人设结束]\n\n", ptext) : "";
+  char *prompt = tfmt("[QQ] chat_key=%s msg_id=%s\n%s%s", t->chatKey, t->msgId ? t->msgId : "", persona, build_claude_prompt(&pp));
+  jv_free(card);
+  CliRunOpts o = {.backend = "deepseek", .chatKey = t->chatKey, .model = t->model, .convId = convId, .resume = resume, .fresh = !resume,
+                  .cfg = t->cfg, .prompt = prompt, .msgId = t->msgId, .timeoutSec = t->cfg->dshTimeoutSec, .label = chat_label(t->chatKey)};
+  if (streamer) o.onText = stream_push, o.ctx = streamer;
+  return cli_run(&o);
+}
+
+void deepseek_dispatch(const Turn *t) {
+  Jv *chat = deepseek_store_get(t->chatKey);
+  double epoch = jv_getn(chat, "epoch", 0);
+  ClaudeModelInfo info;
+  const char *sessionKey = deepseek_model_info(t->model, &info) ? info.sessionKey : t->model;
+  Jv *sessions = jv_get(chat, "sessions");
+  Jv *session = jv_get(sessions, sessionKey);
+  if (!session) session = jv_get(sessions, t->model);
+  Jv *history = jv_get(chat, "history");
+  Streamer *streamer = str_eq(t->type, "c2c") && t->cfg->streamC2c ? c2c_streamer_new(t->chatKey, t->msgId, "DeepSeek") : NULL;
+
+  if (t->msgId && *t->msgId) {
+    Jv *active = jv_obj();
+    jv_setb(active, "deepseekActive", true);
+    ledger_tag(t->msgId, active);
+  }
+  const char *sc = jv_gets(session, "convId", NULL);
+  char *convId = sc && *sc ? tdup(sc) : NULL;
+  CliResult r = {0};
+  bool have = false;
+  if (convId && *convId) {
+    Jv *since = jv_arr();
+    double synced = jv_getn(session, "syncedSeq", 0);
+    for (size_t i = 0; i < jv_len(history); i++)
+      if (jv_getn(history->items[i], "seq", 0) > synced) jv_push(since, jv_clone(history->items[i]));
+    r = deepseek_attempt(t, convId, true, since, streamer);
+    jv_free(since);
+    have = r.ok || !str_eq(r.kind, "no_session");
+    if (!have) {
+      log_line("INFO", tfmt("DeepSeek session %s is gone, starting a new one", convId), NULL);
+      convId = NULL;
+    }
+  }
+  if (!have) {
+    Jv *last = jv_arr();
+    size_t n = jv_len(history), from = n > CLAUDE_CARRYOVER_TURNS ? n - CLAUDE_CARRYOVER_TURNS : 0;
+    for (size_t i = from; i < n; i++) jv_push(last, jv_clone(history->items[i]));
+    r = deepseek_attempt(t, NULL, false, last, streamer);
+    jv_free(last);
+  }
+  if (t->msgId && *t->msgId) {
+    Jv *done = jv_obj();
+    jv_setb(done, "deepseekActive", false);
+    ledger_tag(t->msgId, done);
+  }
+  jv_free(chat);
+
+  if (!r.ok) {
+    StreamResult shown = {0};
+    if (streamer) shown = c2c_streamer_finish(streamer);
+    if (str_eq(r.kind, "stopped") || !gateway_bot_running()) {
+      log_line("INFO", tfmt("DeepSeek turn for %s stopped by user", t->chatKey), NULL);
+      return;
+    }
+    if (shown.started) log_line("INFO", tfmt("Partial streamed answer left in %s after failure", t->chatKey), NULL);
+    log_line("ERROR", tfmt("DeepSeek failed for %s", t->chatKey), r.error);
+    deepseek_reply_in_chat(t, tfmt("DeepSeek 调用出错：%s", tslice(r.error ? r.error : "", 180)), true);
+    return;
+  }
+
+  const char *finalConv = r.convId && *r.convId ? r.convId : (convId ? convId : "");
+  Jv *ex = jv_obj();
+  jv_sets(ex, "convId", finalConv);
+  jv_setn(ex, "durationMs", r.durationMs);
+  jv_setn(ex, "chars", js_len(r.text));
+  log_obj("INFO", tfmt("DeepSeek finished for %s", t->chatKey), ex);
+  const char *answer = *r.text ? r.text : "(没有文字内容)";
+  Jv *turns = jv_arr(), *u = jv_obj(), *a = jv_obj();
+  jv_sets(u, "role", "user");
+  jv_sets(u, "sender", t->senderLabel);
+  jv_sets(u, "text", t->text && *t->text ? t->text : "[附件]");
+  Jv *media = jv_arr();
+  for (size_t i = 0; i < jv_len(t->localMedia); i++) jv_pushs(media, jv_gets(t->localMedia->items[i], "localPath", ""));
+  jv_set(u, "media", media);
+  jv_sets(a, "role", "assistant");
+  jv_sets(a, "sender", "DeepSeek");
+  jv_sets(a, "text", answer);
+  jv_push(turns, u);
+  jv_push(turns, a);
+  if (!deepseek_store_commit(t->chatKey, epoch, sessionKey, finalConv, turns, t->msgId && !ledger_flag(t->msgId, "textReplied"))) {
+    if (streamer) c2c_streamer_finish(streamer);
+    return;
+  }
+
+  const char *rest = answer;
+  if (streamer) {
+    StreamResult shown = c2c_streamer_finish(streamer);
+    rest = remaining_after_stream(answer, &shown);
+    if (shown.started && !shown.closed) log_line("ERROR", tfmt("DeepSeek stream in %s could not be closed", t->chatKey), NULL);
+    if (!*rest) return;
+  }
+  if (!*r.text && t->msgId && ledger_flag(t->msgId, "replied")) return;
+  deepseek_reply_in_chat(t, rest, false);
+}
+
 // ---- Claude nudges: she reaches out when the owner has been quiet for a while ----
 
 #define NUDGE_SKIP "[SKIP]"

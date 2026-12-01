@@ -237,15 +237,16 @@ static int delete_archive(const char *key, const char *backend, int64_t current,
 // {chatKey, backend, epoch?, before?, archiveBefore?} reads a page; {action:"delete", epoch} deletes an archive.
 int history_view(const Jv *args, Jv **out) {
   const char *key = jv_gets(args, "chatKey", ""), *backend = jv_gets(args, "backend", "");
-  bool claude = str_eq(backend, "claude");
+  bool claude = str_eq(backend, "claude"), deepseek = str_eq(backend, "deepseek");
+  bool separate = claude || deepseek;
   *out = jv_obj();
-  if ((!str_starts(key, "c2c:") && !str_starts(key, "group:")) || (!claude && !str_eq(backend, "agy"))) {
+  if ((!str_starts(key, "c2c:") && !str_starts(key, "group:")) || (!separate && !str_eq(backend, "agy"))) {
     jv_sets(*out, "error", "无效的会话");
     return 400;
   }
-  Jv *state = claude ? claude_store_get(key) : state_read();
-  const Jv *chat = claude ? state : jv_get(jv_get(state, "chats"), key);
-  int64_t current = jv_geti(chat, claude ? "epoch" : "contextEpoch", 0);
+  Jv *state = claude ? claude_store_get(key) : deepseek ? deepseek_store_get(key) : state_read();
+  const Jv *chat = separate ? state : jv_get(jv_get(state, "chats"), key);
+  int64_t current = jv_geti(chat, separate ? "epoch" : "contextEpoch", 0);
   if (str_eq(jv_gets(args, "action", ""), "delete")) {
     jv_free(state);
     return delete_archive(key, backend, current, cursor(args, "epoch", -1), *out);

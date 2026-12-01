@@ -6,7 +6,7 @@ import { initTheme } from './theme.ts';
 initTheme();
 initMotion();
 
-interface Context { chatKey: string; backend: 'agy' | 'claude'; title: string }
+interface Context { chatKey: string; backend: 'agy' | 'claude' | 'deepseek'; title: string }
 interface Archive { epoch: number; count: number; lastAt: number }
 interface Attachment { name: string; kind: 'image' | 'video' | 'audio' | 'file'; src?: string; remoteUrl?: string }
 interface Message { id: number; ts: number; role: string; sender: string; text: string; attachments?: Attachment[] }

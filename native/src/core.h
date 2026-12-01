@@ -31,12 +31,12 @@ typedef struct {
 bool strlist_has(const StrList *l, const char *s);
 
 typedef struct {
-  char *appId, *appSecret, *ownerOpenid, *apiBase, *useMarkdownMode, *agyModel, *agyProfile, *claudeBin, *agyBin, *mcpToken, *activeEnvPath;
+  char *appId, *appSecret, *ownerOpenid, *apiBase, *useMarkdownMode, *agyModel, *agyProfile, *claudeBin, *agyBin, *dshBin, *dshProvider, *mcpToken, *activeEnvPath;
   char *agyMcpClient, *credentialVersion;
   bool credentialsUnreadable;
   bool sandbox, typingNotify, streamC2c, enableInteraction, enableGroupMemberEvent, groupContext, allowGroups;
   int groupReplyLimit; // 0: none
-  int claudeTimeoutSec, agyTimeoutSec, cliIdleMinutes, cliMaxResident, mcpPort;
+  int claudeTimeoutSec, agyTimeoutSec, dshTimeoutSec, cliIdleMinutes, cliMaxResident, mcpPort;
   StrList allowedUsers, guestUsers, claudeAllowedUsers, adminUsers, allowedGroups;
 } Config;
 const Config *config_load(void);                 // temporary
@@ -45,7 +45,7 @@ char *config_get(const char *key, const char *fallback);   // one setting: envir
 
 // ---- models ----
 typedef struct {
-  const char *key, *prefix, *label, *claude; // claude: API model id for direct Claude families, else NULL
+  const char *key, *prefix, *label, *claude, *deepseek; // API model id for direct Claude / DeepSeek families, else NULL
   const char *tiers[6];
   const char *aliases[8];
   const char *menuLabel; // NULL for legacy families outside the model catalog
@@ -64,12 +64,13 @@ char *model_id_for(const Family *f, const char *tier);
 bool family_has_tier(const Family *f, const char *tier);
 char *family_tiers_text(const Family *f, const char *sep);   // "low / medium / high"
 bool is_claude_model(const char *id);
+bool is_deepseek_model(const char *id);
 const char *normalize_tier(const char *word);    // static string or NULL
 char *format_model_label(const char *id);        // NULL -> 默认模型
 char *normalize_client_name(const char *name);   // NULL when not a valid name
 char *client_name_of(const char *modelId);       // the name in client:<name>, or NULL
 Jv *model_catalog(void); // caller owns the array of selectable models
-const char *backend_of(const char *modelId);     // "client", "claude" or "agy"
+const char *backend_of(const char *modelId);     // "client", "claude", "deepseek" or "agy"
 
 typedef struct {
   bool found;          // false: not a model at all (JS null)
@@ -93,7 +94,8 @@ typedef struct {
   const char *apiModel, *effort, *sessionKey;
 } ClaudeModelInfo;
 bool claude_model_info(const char *modelId, ClaudeModelInfo *out);
-bool agy_model_info(const char *modelId, ClaudeModelInfo *out);    // Gemini families: apiModel = family id for agy --model
+bool deepseek_model_info(const char *modelId, ClaudeModelInfo *out); // DeepSeek families: apiModel = dsh model id
+bool agy_model_info(const char *modelId, ClaudeModelInfo *out);      // Gemini families: apiModel = family id for agy --model
 // The key of a chat's conversation for this model: one per family, so a tier change continues it.
 const char *model_session_key(const char *modelId);
 

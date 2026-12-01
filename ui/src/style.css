@@ -220,12 +220,13 @@
   backdrop-filter: none;
   background: linear-gradient(180deg, rgba(46, 10, 24, 0.94), rgba(14, 3, 8, 0.94));
 }
-:root[data-theme="molten"] .library-more[open] > div {
+:root[data-theme="molten"] .library-more[open] > div,
+:root[data-theme="molten"] .model-popover {
   backdrop-filter: none;
-  background: rgba(20, 4, 11, 0.95);
+  background: rgba(20, 4, 11, 0.96);
 }
 /* its own rule: a browser without ::picker drops the whole rule it is in */
-:root[data-theme="molten"] .model-select::picker(select) {
+:root[data-theme="molten"] select.model-select::picker(select) {
   backdrop-filter: none;
   background: rgba(20, 4, 11, 0.95);
 }
@@ -1035,9 +1036,8 @@ textarea {
   50% { opacity: 0.12; }
 }
 
-/* the model picker */
+/* the model & reasoning-tier picker, plus shared glass <select class="model-select"> */
 .model-select {
-  width: 210px;
   height: 36px;
   padding: 0 14px;
   border: 0;
@@ -1050,41 +1050,55 @@ textarea {
   cursor: pointer;
   transition: background-color 0.3s, box-shadow 0.35s var(--ease-out);
 }
+select.model-select {
+  width: 210px;
+}
+button.model-select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 216px;
+  max-width: 268px;
+}
 .model-select:hover:not(:disabled) {
   background: var(--fill-2);
+}
+button.model-select:active:not(:disabled) {
+  transform: scale(0.985);
 }
 .model-select:disabled {
   color: var(--ink-3);
   cursor: default;
   opacity: 0.6;
 }
-.model-select option {
+select.model-select option {
   background: var(--bg);
   color: var(--ink);
 }
 @supports (appearance: base-select) {
-  .model-select,
-  .model-select::picker(select) {
+  select.model-select,
+  select.model-select::picker(select) {
     appearance: base-select;
   }
-  .model-select {
+  select.model-select {
     display: inline-flex;
     align-items: center;
     justify-content: space-between;
   }
-  .model-select::picker-icon {
+  select.model-select::picker-icon {
     color: var(--ink-3);
     transition: rotate 0.45s var(--spring);
   }
-  .model-select:open::picker-icon {
+  select.model-select:open::picker-icon {
     rotate: 180deg;
   }
-  .model-select:open {
+  select.model-select:open {
     background: var(--glass-hi);
     box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-weak);
   }
-  .model-select::picker(select) {
-    min-width: 230px;
+  select.model-select::picker(select) {
+    min-width: 150px;
     margin-block: 8px;
     padding: 6px;
     border: 0;
@@ -1099,36 +1113,36 @@ textarea {
     filter: blur(6px);
     transition: opacity 0.22s, transform 0.5s var(--spring), filter 0.3s, overlay 0.22s allow-discrete, display 0.22s allow-discrete;
   }
-  .model-select:open::picker(select) {
+  select.model-select:open::picker(select) {
     opacity: 1;
     transform: none;
     filter: blur(0);
   }
   @starting-style {
-    .model-select:open::picker(select) {
+    select.model-select:open::picker(select) {
       opacity: 0;
       transform: scale(0.9) translateY(-6px);
       filter: blur(6px);
     }
   }
-  .model-select optgroup {
+  select.model-select optgroup {
     padding: 8px 10px 4px;
     color: var(--ink-3);
     font: 600 11.5px var(--sans);
     letter-spacing: 0.06em;
   }
-  .model-select optgroup + optgroup {
+  select.model-select optgroup + optgroup {
     margin-top: 4px;
     border-top: 1px solid var(--line);
   }
-  .model-select option {
+  select.model-select option {
     padding: 8px 14px 8px 30px;
     border-radius: var(--r-field);
     background: transparent;
     font: 500 13.5px/1.2 var(--sans);
     transition: background-color 0.2s, color 0.2s;
   }
-  .model-select option::checkmark {
+  select.model-select option::checkmark {
     content: "";
     width: 7px;
     height: 7px;
@@ -1136,15 +1150,252 @@ textarea {
     border-radius: 50%;
     background: var(--accent);
   }
-  .model-select option:hover,
-  .model-select option:focus-visible {
+  select.model-select option:hover,
+  select.model-select option:focus-visible {
     outline: none;
     background: var(--accent-weak);
   }
-  .model-select option:checked {
+  select.model-select option:checked {
     color: var(--accent);
     font-weight: 650;
   }
+}
+button.model-select.open {
+  background: var(--glass-hi);
+  box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-weak);
+}
+.model-trigger-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-trigger-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-trigger-tier {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.model-trigger-chevron {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--ink-3);
+  transition: transform 0.35s var(--spring);
+}
+.model-select.open .model-trigger-chevron {
+  transform: rotate(180deg);
+}
+
+.model-popover {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  align-items: stretch;
+  border-radius: var(--r-panel);
+  background: var(--glass-hi);
+  backdrop-filter: blur(30px) saturate(2);
+  color: var(--ink);
+  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-lift);
+  animation: model-pop-in 0.22s var(--ease-out);
+}
+.model-popover[hidden] {
+  display: none !important;
+}
+@keyframes model-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.model-popover[data-side="bottom"] {
+  animation-name: model-pop-down;
+}
+@keyframes model-pop-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.model-pane {
+  min-width: 220px;
+  padding: 6px;
+}
+.model-group + .model-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.model-group-label {
+  padding: 6px 10px 4px;
+  color: var(--ink-3);
+  font: 600 11.5px var(--sans);
+  letter-spacing: 0.06em;
+}
+.model-item,
+.tier-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: auto;
+  border: 0;
+  border-radius: var(--r-field);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink);
+  font: 500 13.5px/1.25 var(--sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s, color 0.16s;
+}
+.model-item::before,
+.tier-item::before {
+  display: none;
+}
+.model-item:active:not(:disabled),
+.tier-item:active:not(:disabled) {
+  transform: none;
+}
+.model-item {
+  gap: 8px;
+  padding: 8px 10px;
+}
+.model-item:hover:not(:disabled),
+.model-item.hovered,
+.model-item:focus-visible,
+.tier-item:hover:not(:disabled),
+.tier-item:focus-visible {
+  outline: none;
+  background: var(--accent-weak);
+}
+.model-item.selected,
+.tier-item.selected {
+  color: var(--accent);
+  font-weight: 650;
+}
+.model-item-dot,
+.tier-item-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: transparent;
+}
+.model-item.selected .model-item-dot,
+.tier-item.selected .tier-item-dot {
+  background: var(--accent);
+}
+.tier-item.preselected .tier-item-dot {
+  background: var(--ink-3);
+  opacity: 0.55;
+}
+.model-item-name {
+  flex: 1;
+  min-width: 0;
+}
+.model-item-tier {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+.model-item.selected .model-item-tier {
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+.model-item-arrow {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 0.18s var(--ease-out), color 0.16s;
+}
+.model-item.hovered .model-item-arrow,
+.model-item:hover .model-item-arrow {
+  color: var(--accent);
+  transform: translateX(2px);
+}
+
+.tier-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 184px;
+  padding: 6px;
+  border-left: 1px solid var(--line);
+}
+.tier-pane-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+.tier-pane-title {
+  color: var(--ink-3);
+  font: 600 11.5px var(--sans);
+  letter-spacing: 0.05em;
+}
+.tier-pane-model {
+  color: var(--ink-2);
+  font: 600 12.5px var(--sans);
+  white-space: nowrap;
+}
+.tier-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tier-item {
+  gap: 8px;
+  padding: 8px 10px;
+}
+.tier-item.preselected {
+  background: var(--fill);
+}
+.tier-item-zh {
+  font-weight: 600;
+}
+.tier-item-en {
+  color: var(--ink-3);
+  font-size: 12px;
+  margin-right: auto;
+}
+.tier-item-default {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.tier-item.selected .tier-item-default {
+  background: var(--accent-weak);
+  color: var(--accent);
 }
 
 /* a switch, the iOS way */
@@ -3483,11 +3734,14 @@ dialog[data-closing]::backdrop {
   vertical-align: middle;
 }
 @media (prefers-reduced-motion: reduce) {
-  .intro-track {
+  .intro-track,
+  .model-popover {
     animation: none;
   }
   .intro-card,
-  .intro-dots i {
+  .intro-dots i,
+  .model-trigger-chevron,
+  .model-item-arrow {
     transition: none;
   }
 }

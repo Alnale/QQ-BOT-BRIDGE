@@ -32,13 +32,13 @@ test('owner /ping in private chat is answered', async () => {
   assert.match(textOf(reply), /在线/);
 });
 
-test('/model help lists the Gemini and Claude models as buttons, plus settings actions', async () => {
+test('/model help lists the Gemini, Claude and DeepSeek models as buttons, plus settings actions', async () => {
   c2c('m-model', '/model');
   const reply = await h.waitFor(() => ownerReplies('m-model')[0], 8000, 'model help');
   assert.equal(reply.body.msg_type, 2);
   const labels = buttonsOf(reply).map((b) => b.render_data.label);
-  assert.deepEqual(labels, ['4 Carbon', '4 Neon', '4 Hydrogen', '5.5 Opus', '5.5 Sonnet', '5.5 Haiku', '推理等级', '默认模型', '新对话']);
-  assert.match(textOf(reply), /Gemini\n- 4 Carbon · \/model carbon\n- 4 Neon · \/model neon\n- 4 Hydrogen · \/model hydrogen\nClaude/);
+  assert.deepEqual(labels, ['4 Carbon', '4 Neon', '4 Hydrogen', '5.5 Opus', '5.5 Sonnet', '5.5 Haiku', 'V4.1 Flash', 'V4 Pro', '推理等级', '默认模型', '新对话']);
+  assert.match(textOf(reply), /Gemini\n- 4 Carbon · \/model carbon\n- 4 Neon · \/model neon\n- 4 Hydrogen · \/model hydrogen\nClaude[\s\S]*DeepSeek\n- V4\.1 Flash · \/model deepseek-flash\n- V4 Pro · \/model deepseek-pro/);
   assert.equal(reply.body.keyboard.content.rows[0].buttons[0].action.type, 2);
 });
 
@@ -184,6 +184,34 @@ test('Gemini runs on agy the way Claude runs on claude: --model <family> --effor
   c2c('m-hydrogen', '/model gemini 4 hydrogen medium');
   await h.waitFor(() => chatModel() === 'gemini-4-hydrogen-medium', 8000, 'hydrogen medium');
   c2c('m-gem-back', '/model default');
+  await h.waitFor(() => chatModel() === null, 8000, 'back to default');
+});
+
+test('DeepSeek runs natively on dsh ACP: model, reasoning effort, MCP mount, session resume, /status and /new', async () => {
+  const dshCalls = () => h.jsonl('dsh-calls.jsonl');
+  c2c('m-ds', '/model deepseek');
+  await h.waitFor(() => chatModel() === 'deepseek-flash-high', 8000, 'deepseek flash selected');
+  c2c('m-ds-1', '测试深度求索');
+  await h.waitFor(() => ownerReplies('m-ds-1').some((r) => textOf(r).includes('DeepSeek假装回答：测试深度求索')), 15000, 'deepseek answer');
+  const first = dshCalls()[0];
+  assert.equal(first.model, '["deepseek-account","deepseek-flash"]');
+  assert.equal(first.effort, 'high');
+  assert.equal(first.mcpCount, 1);
+  // Changing only the tier resumes the same DeepSeek session on the new reasoning effort.
+  c2c('m-ds-eff', '/effort low');
+  await h.waitFor(() => chatModel() === 'deepseek-flash-low', 8000, 'deepseek low');
+  c2c('m-ds-2', '继续聊');
+  await h.waitFor(() => ownerReplies('m-ds-2').some((r) => textOf(r).includes('DeepSeek假装回答：继续聊')), 15000, 'deepseek second answer');
+  const second = dshCalls()[1];
+  assert.equal(second.effort, 'low');
+  assert.equal(second.sessionId, first.sessionId);
+  c2c('m-ds-status', '/status');
+  const st = await h.waitFor(() => ownerReplies('m-ds-status')[0], 8000, 'deepseek status');
+  assert.match(textOf(st), /DeepSeek 运行中[\s\S]*DeepSeek V4\.1 Flash \(Low\)/);
+  c2c('m-ds-new', '/new');
+  const nw = await h.waitFor(() => ownerReplies('m-ds-new')[0], 8000, 'deepseek new');
+  assert.match(textOf(nw), /已归档 DeepSeek/);
+  c2c('m-ds-back', '/model default');
   await h.waitFor(() => chatModel() === null, 8000, 'back to default');
 });
 

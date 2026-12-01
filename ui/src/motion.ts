@@ -398,7 +398,7 @@ function pointerLight(): void {
       if (still() || e.button !== 0) return;
       const el = (e.target as Element | null)?.closest?.('button:not(:disabled), .library-row') as HTMLElement | null;
       // These controls already have feedback from their transition and can be hidden at its handoff.
-      if (!el || el.matches('#btnHelp, #btnHelpBack, .intro-replay, .intro button')) return;
+      if (!el || el.matches('#btnHelp, #btnHelpBack, .intro-replay, .intro button, .model-item, .tier-item')) return;
       const r = el.getBoundingClientRect();
       const size = Math.hypot(r.width, r.height) * 2;
       const ink = document.createElement('span');

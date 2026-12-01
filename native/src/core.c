@@ -297,6 +297,10 @@ const Config *config_load(void) {
   c->agyBin = GET("AGY_BIN", "");
   double ats = js_number_or(GET("AGY_TIMEOUT_SEC", GET("CLAUDE_TIMEOUT_SEC", "900")), 900);
   c->agyTimeoutSec = ats < 30 ? 30 : (int)ats;
+  c->dshBin = GET("DSH_BIN", "");
+  c->dshProvider = GET("DSH_PROVIDER", "");
+  double dts = js_number_or(GET("DSH_TIMEOUT_SEC", GET("CLAUDE_TIMEOUT_SEC", "900")), 900);
+  c->dshTimeoutSec = dts < 30 ? 30 : (int)dts;
   double idle = js_number_or(GET("CLI_IDLE_MINUTES", "15"), 15);
   c->cliIdleMinutes = idle < 1 ? 1 : (int)idle;
   double maxr = js_number_or(GET("CLI_MAX_RESIDENT", "4"), 4);
@@ -331,22 +335,27 @@ const Config *config_load(void) {
 // ---------------------------------------------------------------------------------------------
 
 // Gemini runs on the agy CLI the same way Claude runs on claude: --model <prefix> --effort <tier>.
-// Tiers are the ones `agy models` lists (Carbon stops at high).
+// DeepSeek runs on DeepSeek Harness (`dsh --profile acp`) with off/low/high/max reasoning efforts.
 const Family FAMILIES[] = {
-    {"carbon", "gemini-4-carbon", "Gemini 4 Carbon", NULL, {"low", "medium", "high"}, {"c", "g4c", "gemini-carbon"}, "4 Carbon"},
-    {"neon", "gemini-4-neon", "Gemini 4 Neon", NULL, {"low", "medium", "high", "xhigh"}, {"n", "g4n", "gemini-neon"}, "4 Neon"},
-    {"hydrogen", "gemini-4-hydrogen", "Gemini 4 Hydrogen", NULL, {"low", "medium", "high", "xhigh"}, {"h", "g4h", "gemini-hydrogen"}, "4 Hydrogen"},
-    {"claude-opus", "claude-code-opus", "Claude Opus 5.5 (直连)", "claude-opus-5-5", {"low", "medium", "high", "xhigh", "max"},
+    {"carbon", "gemini-4-carbon", "Gemini 4 Carbon", NULL, NULL, {"low", "medium", "high"}, {"c", "g4c", "gemini-carbon"}, "4 Carbon"},
+    {"neon", "gemini-4-neon", "Gemini 4 Neon", NULL, NULL, {"low", "medium", "high", "xhigh"}, {"n", "g4n", "gemini-neon"}, "4 Neon"},
+    {"hydrogen", "gemini-4-hydrogen", "Gemini 4 Hydrogen", NULL, NULL, {"low", "medium", "high", "xhigh"}, {"h", "g4h", "gemini-hydrogen"}, "4 Hydrogen"},
+    {"claude-opus", "claude-code-opus", "Claude Opus 5.5 (直连)", "claude-opus-5-5", NULL, {"low", "medium", "high", "xhigh", "max"},
      {"claude", "cc", "opus", "opus5.5", "claude-opus-5.5", "5.5-opus", "claude-5.5-opus"}, "5.5 Opus"},
-    {"claude-sonnet", "claude-code-sonnet", "Claude Sonnet 5.5 (直连)", "claude-sonnet-5-5", {"low", "medium", "high", "xhigh", "max"},
+    {"claude-sonnet", "claude-code-sonnet", "Claude Sonnet 5.5 (直连)", "claude-sonnet-5-5", NULL, {"low", "medium", "high", "xhigh", "max"},
      {"sonnet", "sonnet5.5", "claude-sonnet-5.5", "cs", "5.5-sonnet", "claude-5.5-sonnet"}, "5.5 Sonnet"},
-    {"claude-haiku", "claude-code-haiku", "Claude Haiku 5.5 (直连)", "claude-haiku-5-5", {"low", "medium", "high", "xhigh", "max"},
+    {"claude-haiku", "claude-code-haiku", "Claude Haiku 5.5 (直连)", "claude-haiku-5-5", NULL, {"low", "medium", "high", "xhigh", "max"},
      {"haiku", "haiku5.5", "claude-haiku-5.5", "ch", "5.5-haiku", "claude-5.5-haiku"}, "5.5 Haiku"},
+    {"deepseek-flash", "deepseek-flash", "DeepSeek V4.1 Flash (直连)", NULL, "deepseek-flash", {"off", "low", "high", "max"},
+     {"deepseek", "ds", "dsh", "flash", "v4.1-flash", "deepseek-v4.1-flash", "ds-flash"}, "V4.1 Flash"},
+    {"deepseek-pro", "deepseek-v4-pro", "DeepSeek V4 Pro (直连)", NULL, "deepseek-v4-pro", {"off", "low", "high", "max"},
+     {"ds-pro", "dsh-pro", "v4-pro", "deepseek-v4-pro", "pro"}, "V4 Pro"},
 };
 const size_t N_FAMILIES = sizeof FAMILIES / sizeof *FAMILIES;
 
-static const char *const TIERS[] = {"low", "medium", "high", "xhigh", "max"};
-static const char *const TIER_LABELS[] = {"Low", "Medium", "High", "XHigh", "Max"};
+static const char *const TIERS[] = {"off", "low", "medium", "high", "xhigh", "max"};
+static const char *const TIER_LABELS[] = {"Off", "Low", "Medium", "High", "XHigh", "Max"};
+static const size_t N_TIERS = sizeof TIERS / sizeof *TIERS;
 
 bool family_has_tier(const Family *f, const char *tier) {
   for (int i = 0; f->tiers[i]; i++)
@@ -362,7 +371,7 @@ char *family_tiers_text(const Family *f, const char *sep) {
 }
 
 static const char *tier_label(const char *tier) {
-  for (int i = 0; i < 5; i++)
+  for (size_t i = 0; i < N_TIERS; i++)
     if (str_eq(TIERS[i], tier)) return TIER_LABELS[i];
   return tier;
 }
@@ -396,9 +405,14 @@ Jv *model_catalog(void) {
     if (!f->menuLabel) continue;
     Jv *entry = jv_obj();
     jv_sets(entry, "id", model_id_for(f, "high"));
-    jv_sets(entry, "family", f->claude ? "Claude" : "Gemini");
+    jv_sets(entry, "prefix", f->prefix);
+    jv_sets(entry, "family", f->claude ? "Claude" : f->deepseek ? "DeepSeek" : "Gemini");
     jv_sets(entry, "label", f->menuLabel);
     jv_sets(entry, "command", f->key);
+    Jv *tiers = jv_arr();
+    for (int t = 0; f->tiers[t]; t++) jv_push(tiers, jv_str(f->tiers[t]));
+    jv_set(entry, "tiers", tiers);
+    jv_sets(entry, "defaultTier", family_has_tier(f, "medium") ? "medium" : "high");
     jv_push(models, entry);
   }
   return models;
@@ -409,6 +423,11 @@ bool is_claude_model(const char *id) {
   return parse_model_id(id, &p) && p.fam->claude;
 }
 
+bool is_deepseek_model(const char *id) {
+  ParsedModel p;
+  return parse_model_id(id, &p) && p.fam->deepseek;
+}
+
 bool claude_model_info(const char *modelId, ClaudeModelInfo *out) {
   ParsedModel p;
   if (!parse_model_id(modelId, &p) || !p.fam->claude) return false;
@@ -416,9 +435,16 @@ bool claude_model_info(const char *modelId, ClaudeModelInfo *out) {
   return true;
 }
 
+bool deepseek_model_info(const char *modelId, ClaudeModelInfo *out) {
+  ParsedModel p;
+  if (!parse_model_id(modelId, &p) || !p.fam->deepseek) return false;
+  *out = (ClaudeModelInfo){p.fam->deepseek, p.tier, p.fam->prefix};
+  return true;
+}
+
 bool agy_model_info(const char *modelId, ClaudeModelInfo *out) {
   ParsedModel p;
-  if (!parse_model_id(modelId, &p) || p.fam->claude) return false;
+  if (!parse_model_id(modelId, &p) || p.fam->claude || p.fam->deepseek) return false;
   *out = (ClaudeModelInfo){p.fam->prefix, p.tier, p.fam->prefix};
   return true;
 }
@@ -441,7 +467,7 @@ static char *preset_label(const char *id) {
     size_t n = strlen(f->prefix);
     if (strncmp(id, f->prefix, n) != 0 || id[n] != '-') continue;
     for (int t = 0; f->tiers[t]; t++)
-      if (str_eq(id + n + 1, f->tiers[t])) return tfmt("%s (%s)%s", plain_label(f), tier_label(f->tiers[t]), f->claude ? " 直连" : "");
+      if (str_eq(id + n + 1, f->tiers[t])) return tfmt("%s (%s)%s", plain_label(f), tier_label(f->tiers[t]), (f->claude || f->deepseek) ? " 直连" : "");
   }
   return NULL;
 }
@@ -489,14 +515,16 @@ char *format_model_label(const char *id) {
 const char *backend_of(const char *modelId) {
   if (client_name_of(modelId)) return "client";
   if (is_claude_model(modelId)) return "claude";
+  if (is_deepseek_model(modelId)) return "deepseek";
   return "agy";
 }
 
 const char *normalize_tier(const char *word) {
   char *w = tlower(ttrim(word ? word : ""));
-  for (int i = 0; i < 5; i++)
+  for (size_t i = 0; i < N_TIERS; i++)
     if (str_eq(w, TIERS[i])) return TIERS[i];
-  static const char *const aliases[][2] = {{"med", "medium"}, {"mid", "medium"}, {"低", "low"},  {"中", "medium"},
+  static const char *const aliases[][2] = {{"关", "off"}, {"关闭", "off"}, {"none", "off"},
+                                           {"med", "medium"}, {"mid", "medium"}, {"低", "low"},  {"中", "medium"},
                                            {"高", "high"},   {"超高", "xhigh"}, {"最高", "max"}};
   for (size_t i = 0; i < sizeof aliases / sizeof *aliases; i++)
     if (str_eq(w, aliases[i][0])) return aliases[i][1];
@@ -1780,25 +1808,27 @@ static char *strip_at_everyone(const char *s) {
   return tkeep(buf_take(&b));
 }
 
-typedef struct { int64_t epoch; bool claude; } ReplyContext;
+typedef struct { int64_t epoch; const char *separateBackend; } ReplyContext;
 
 static ReplyContext reply_context(const char *chatKey, const char *ref) {
   Jv *link = ledger_get(ref);
   bool bound = str_eq(jv_gets(link, "chatKey", ""), chatKey) && jv_has(link, "contextEpoch");
-  ReplyContext context = {jv_geti(link, "contextEpoch", 0), str_eq(jv_gets(link, "via", ""), "claude")};
+  const char *via = jv_gets(link, "via", "");
+  const char *sep = str_eq(via, "claude") ? "claude" : str_eq(via, "deepseek") ? "deepseek" : NULL;
+  ReplyContext context = {jv_geti(link, "contextEpoch", 0), sep};
   jv_free(link);
   if (!bound) {
     Jv *snapshot = state_read();
-    context = (ReplyContext){jv_geti(jv_get(jv_get(snapshot, "chats"), chatKey), "contextEpoch", 0), false};
+    context = (ReplyContext){jv_geti(jv_get(jv_get(snapshot, "chats"), chatKey), "contextEpoch", 0), NULL};
     jv_free(snapshot);
   }
   return context;
 }
 
 static void record_reply_context(const char *chatKey, ReplyContext context, const char *sender, const char *text, Jv *media) {
-  if (context.claude) {
+  if (context.separateBackend) {
     Jv *entry = context_entry("assistant", sender, text, media, 0);
-    history_record(chatKey, "claude", context.epoch, NULL, entry);
+    history_record(chatKey, context.separateBackend, context.epoch, NULL, entry);
     jv_free(entry);
     return;
   }
@@ -1976,7 +2006,8 @@ int flush_outbox(const char *chatKey, const char *msgId, const Config *cfg, QErr
   for (size_t i = 0; i < entries->len; i++) {
     Jv *e = entries->items[i];
     if (i) buf_puts(&b, "\n\n");
-    buf_printf(&b, "（补发%s刚才没送达的回复）\n%s", str_eq(jv_gets(e, "senderName", NULL), "Claude") ? " Claude " : "", jv_gets(e, "text", ""));
+    const char *sn = jv_gets(e, "senderName", NULL);
+    buf_printf(&b, "（补发%s刚才没送达的回复）\n%s", str_eq(sn, "Claude") ? " Claude " : str_eq(sn, "DeepSeek") ? " DeepSeek " : "", jv_gets(e, "text", ""));
   }
   char *body = tkeep(buf_take(&b));
   if (js_length(body) > 2700) body = tfmt("%s\n（太长了，后面的省略）", js_slice_units(body, 2700));

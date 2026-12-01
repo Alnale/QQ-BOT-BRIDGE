@@ -319,11 +319,17 @@ function pageBox(): DOMRect | null {
   return new DOMRect(left, top, right - left, bottom - top);
 }
 
+function markIntroDone(): void {
+  save('intro', 'done');
+  document.documentElement.dataset.introDone = '1';
+  post({ kind: 'intro-done' });
+}
+
 // Into the window, in the light theme. The card in front opens out into it (see the top of the file).
 function finish(): void {
   if (!overlay || leaving) return;
   const el = overlay;
-  save('intro', 'done');
+  markIntroDone();
   post({ kind: 'theme', theme: 'light' });
   if (still()) {
     showThemePref('light');
@@ -406,10 +412,10 @@ export function initIntro(arrive: () => void): void {
   onArrive = arrive;
   // the desktop tests put it away at once, keeping the window's own theme
   (window as unknown as { qqbotSkipIntro: () => void }).qqbotSkipIntro = () => {
-    save('intro', 'done');
+    markIntroDone();
     if (!overlay) return;
     close();
     holdTheme(false);
   };
-  if (!load('intro')) openIntro();
+  if (document.documentElement.dataset.introDone !== '1' && !load('intro')) openIntro();
 }

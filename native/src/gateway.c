@@ -106,12 +106,13 @@ typedef struct Slot {
   char *key;
   int pending, preparing;
   uint64_t generation;
-  bool claude, worker;
+  const char *backend; // "claude", "deepseek", or "agy"
+  bool worker;
   QueuedTurn *head, **tail;
   struct Slot *next;
 } Slot;
 
-static Slot *g_claudeQ, *g_geminiQ;
+static Slot *g_claudeQ, *g_deepseekQ, *g_geminiQ;
 static void typing_async(const char *chatKey, const char *msgId);
 
 static Slot *slot_of(Slot **list, const char *key) {
@@ -119,7 +120,7 @@ static Slot *slot_of(Slot **list, const char *key) {
     if (str_eq(s->key, key)) return s;
   Slot *s = xcalloc(1, sizeof *s);
   s->key = xstrdup(key);
-  s->claude = list == &g_claudeQ;
+  s->backend = list == &g_claudeQ ? "claude" : list == &g_deepseekQ ? "deepseek" : "agy";
   s->tail = &s->head;
   s->next = *list;
   *list = s;
@@ -168,11 +169,16 @@ static void queue_worker(void *arg) {
   while (s->head && s->head->config) {
     QueuedTurn *job = queue_remove(s, &s->head);
     const Turn *turn = &job->turn;
-    RtChain *chain = s->claude ? rt_chain_enter(tfmt("%s#claude", s->key)) : NULL; // also used by proactive Claude turns
-    if (s->generation == job->generation && (s->claude || !is_cancelled_msg(turn->msgId))) {
-      if (s->claude) {
+    bool isClaude = str_eq(s->backend, "claude");
+    bool isDeepseek = str_eq(s->backend, "deepseek");
+    RtChain *chain = isClaude ? rt_chain_enter(tfmt("%s#claude", s->key)) : NULL; // also used by proactive Claude turns
+    if (s->generation == job->generation && (isClaude || isDeepseek || !is_cancelled_msg(turn->msgId))) {
+      if (isClaude) {
         if (str_eq(turn->type, "c2c") && turn->msgId) typing_async(turn->chatKey, turn->msgId);
         claude_dispatch(turn);
+      } else if (isDeepseek) {
+        if (str_eq(turn->type, "c2c") && turn->msgId) typing_async(turn->chatKey, turn->msgId);
+        deepseek_dispatch(turn);
       } else {
         gemini_run_turn(turn);
       }
@@ -552,8 +558,11 @@ static void handle_incoming(void *arg) {
   char *activeModel = effective_model(st, cfg, chatKey);
   jv_free(st);
   const char *activeBackend = backend_of(activeModel);
+  bool deepseekActive = str_eq(activeBackend, "deepseek");
   char *clientName = client_name_of(activeModel);
-  Ctx c = {.cfg = cfg, .chatKey = chatKey, .msgId = msgId, .voiceName = clientName ? clientName : "Claude", .claudeActive = !str_eq(activeBackend, "agy")};
+  Ctx c = {.cfg = cfg, .chatKey = chatKey, .msgId = msgId,
+           .voiceName = clientName ? clientName : deepseekActive ? "DeepSeek" : "Claude",
+           .claudeActive = !str_eq(activeBackend, "agy")};
 
   // /new, /reset and every form of /model are the owner's alone, in both private and group chats.
   if (is_owner_only_command(trimmed) && !isAdmin) {
@@ -592,6 +601,38 @@ static void handle_incoming(void *arg) {
              senderLabel, effective_model_label(s, cfg, chatKey), client_is_online(clientName) ? "已连接" : "未连接", client_queued_for(clientName, chatKey),
              url ? url : "未开启"),
         NULL, 0);
+    jv_free(s);
+    goto cleanup;
+  }
+  if (deepseekActive && str_eq(trimmed, "/ping")) {
+    say(&c, "DeepSeek 在线。", NULL, 0);
+    goto cleanup;
+  }
+  if (deepseekActive && (str_eq(trimmed, "/new") || str_eq(trimmed, "/reset"))) {
+    if (!deepseek_store_reset(chatKey)) { say(&c, STATE_SAVE_ERROR, NULL, 0); goto cleanup; }
+    queue_cancel(slot_of(&g_deepseekQ, chatKey));
+    ledger_cancel_chat(chatKey, "deepseek", msgId);
+    cli_stop_busy(chatKey, "deepseek");
+    say(&c, "已归档 DeepSeek 的消息上下文，下一条消息将开启新对话。", NULL, 0);
+    goto cleanup;
+  }
+  if (deepseekActive && str_eq(trimmed, "/status")) {
+    Jv *s = state_read();
+    char *model = effective_model(s, cfg, chatKey);
+    Jv *ds = deepseek_store_get(chatKey);
+    Slot *q = slot_of(&g_deepseekQ, chatKey);
+    ClaudeModelInfo info;
+    Jv *sessions = jv_get(ds, "sessions");
+    Jv *sess = deepseek_model_info(model, &info) ? jv_get(sessions, info.sessionKey) : NULL;
+    if (!sess) sess = jv_get(sessions, model);
+    const char *conv = jv_gets(sess, "convId", NULL);
+    say(&c,
+        tfmt("DeepSeek 运行中 (%s)\nGateway: %s\n你的称呼: %s\n当前模型: %s\n已记录消息轮次: %zu\n当前会话: %s\n任务: %s%s\n常驻进程: %s", GATEWAY_VERSION,
+             jv_gets(jv_get(s, "gateway"), "state", ""), senderLabel, format_model_label(model), jv_len(jv_get(ds, "history")), conv && *conv ? conv : "未创建",
+             cli_is_busy(chatKey, "deepseek") ? "正在处理" : "空闲", q->pending > 1 ? tfmt("，另有 %d 条排队", q->pending - 1) : "",
+             cli_resident_label(chatKey, "deepseek")),
+        NULL, 0);
+    jv_free(ds);
     jv_free(s);
     goto cleanup;
   }
@@ -636,6 +677,12 @@ static void handle_incoming(void *arg) {
     if (claudeQueued < 0) claudeQueued = 0;
     queue_cancel(q);
     bool claudeStopped = cli_stop_busy(chatKey, "claude");
+    Slot *dq = slot_of(&g_deepseekQ, chatKey);
+    int deepseekQueued = dq->pending - (cli_is_busy(chatKey, "deepseek") ? 1 : 0);
+    if (deepseekQueued < 0) deepseekQueued = 0;
+    queue_cancel(dq);
+    ledger_cancel_chat(chatKey, "deepseek", msgId);
+    bool deepseekStopped = cli_stop_busy(chatKey, "deepseek");
     Slot *gq = slot_of(&g_geminiQ, chatKey);
     int geminiQueued = gq->pending - (cli_is_busy(chatKey, "agy") ? 1 : 0);
     if (geminiQueued < 0) geminiQueued = 0;
@@ -645,10 +692,12 @@ static void handle_incoming(void *arg) {
     // MCP clients: drop what they have not fetched yet; their replies to this chat's open messages are refused.
     ledger_cancel_chat(chatKey, "client", msgId);
     int clientDropped = client_drop_chat(chatKey);
-    char *p[6];
+    char *p[8];
     size_t n = 0;
     if (claudeStopped) p[n++] = "停掉了 Claude 正在做的任务";
     if (claudeQueued) p[n++] = tfmt("取消了 Claude 排队的 %d 条消息", claudeQueued);
+    if (deepseekStopped) p[n++] = "停掉了 DeepSeek 正在做的任务";
+    if (deepseekQueued) p[n++] = tfmt("取消了 DeepSeek 排队的 %d 条消息", deepseekQueued);
     if (geminiStopped) p[n++] = c.claudeActive ? "哈基米正在做的事也停了" : "手上正在做的停下了";
     if (geminiQueued) p[n++] = c.claudeActive ? tfmt("哈基米排队的 %d 条也取消了", geminiQueued) : tfmt("排队的 %d 条也不做了", geminiQueued);
     if (clientDropped) p[n++] = tfmt("取消了 MCP 客户端还没取走的 %d 条", clientDropped);
@@ -656,6 +705,8 @@ static void handle_incoming(void *arg) {
     Jv *ex = jv_obj();
     jv_setb(ex, "claudeStopped", claudeStopped);
     jv_setn(ex, "claudeQueued", claudeQueued);
+    jv_setb(ex, "deepseekStopped", deepseekStopped);
+    jv_setn(ex, "deepseekQueued", deepseekQueued);
     jv_setb(ex, "geminiStopped", geminiStopped);
     jv_setn(ex, "geminiQueued", geminiQueued);
     jv_setn(ex, "clientDropped", clientDropped);
@@ -783,8 +834,9 @@ static void handle_incoming(void *arg) {
     ParsedModel np;
     parse_model_id(next.modelId, &np);
     say(&c,
-        is_claude_model(next.modelId) ? tfmt("推理等级已改为 %s（%s），对话会接着上一轮继续。", np.tier, next.displayName)
-                                      : tfmt("推理等级已切到 %s -> %s 喵～对话会接着上一轮继续。", np.tier, next.displayName),
+        (is_claude_model(next.modelId) || is_deepseek_model(next.modelId))
+            ? tfmt("推理等级已改为 %s（%s），对话会接着上一轮继续。", np.tier, next.displayName)
+            : tfmt("推理等级已切到 %s -> %s 喵～对话会接着上一轮继续。", np.tier, next.displayName),
         NULL, 0);
     goto cleanup;
   }
@@ -847,9 +899,10 @@ static void handle_incoming(void *arg) {
       jv_set(s, "defaultModel", r.modelId ? jv_str(r.modelId) : jv_null());
       if (!state_commit(s)) { say(&c, STATE_SAVE_ERROR, NULL, 0); goto cleanup; }
       say(&c,
-          is_claude_model(r.modelId) ? tfmt("已将全局默认模型设为 %s。不同模型的聊天记录互不相通。", r.displayName)
-                                     : tfmt("已热切换全局默认模型 -> %s%s\n下条消息会自动带上下文切换并复用暖会话 (∠・ω< )⌒★", r.displayName,
-                                            r.modelId ? tfmt(" [%s]", r.modelId) : ""),
+          (is_claude_model(r.modelId) || is_deepseek_model(r.modelId))
+              ? tfmt("已将全局默认模型设为 %s。不同模型的聊天记录互不相通。", r.displayName)
+              : tfmt("已热切换全局默认模型 -> %s%s\n下条消息会自动带上下文切换并复用暖会话 (∠・ω< )⌒★", r.displayName,
+                     r.modelId ? tfmt(" [%s]", r.modelId) : ""),
           NULL, 0);
       goto cleanup;
     }
@@ -916,8 +969,9 @@ static void handle_incoming(void *arg) {
         say_as(&c, nextClient, tfmt("这个聊天已交给 MCP 客户端 %s，%s发 /model default 可恢复默认模型。", nextClient, where));
         goto cleanup;
       }
-      if (is_claude_model(nextEffective)) {
-        say_as(&c, c.voiceName, tfmt("已切换到 %s。不同模型的聊天记录互不相通，发 /model default 可恢复默认模型。", format_model_label(nextEffective)));
+      if (is_claude_model(nextEffective) || is_deepseek_model(nextEffective)) {
+        say_as(&c, is_deepseek_model(nextEffective) ? "DeepSeek" : c.voiceName,
+               tfmt("已切换到 %s。不同模型的聊天记录互不相通，发 /model default 可恢复默认模型。", format_model_label(nextEffective)));
         goto cleanup;
       }
       say_as(&c, NULL,
@@ -966,17 +1020,18 @@ static void handle_incoming(void *arg) {
     jv_free(s);
     char *turnClient = client_name_of(turnModel);
     bool claude = is_claude_model(turnModel);
+    bool deepseek = is_deepseek_model(turnModel);
     Slot *q = NULL;
     QueuedTurn *job = NULL;
     int ahead = 0;
-    if (!turnClient && (claude || msgId)) {
-      q = slot_of(claude ? &g_claudeQ : &g_geminiQ, chatKey);
+    if (!turnClient && (claude || deepseek || msgId)) {
+      q = slot_of(claude ? &g_claudeQ : deepseek ? &g_deepseekQ : &g_geminiQ, chatKey);
       ahead = q->pending;
       job = queue_reserve(q);
       if (!job) {
         if (g_running) {
           SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .noDeferOnLimit = true,
-                        .senderName = claude ? "Claude" : NULL, .cfg = cfg, .buttons = STOP_BUTTON, .nButtons = 1,
+                        .senderName = claude ? "Claude" : deepseek ? "DeepSeek" : NULL, .cfg = cfg, .buttons = STOP_BUTTON, .nButtons = 1,
                         .content = "这个聊天的待处理消息已满。请等前面的消息处理完再重发，或者发 /stop 取消。"};
           qq_say(&o);
         }
@@ -995,8 +1050,10 @@ static void handle_incoming(void *arg) {
     }
     if (turnClient) {
       route_to_client(&c, type, senderLabel, effectiveText, localMedia, groupContext, turnClient);
-    } else if (claude) {
-      Jv *previous = claude_store_get(chatKey), *entry = jv_obj();
+    } else if (claude || deepseek) {
+      const char *viaName = claude ? "claude" : "deepseek";
+      const char *senderTag = claude ? "Claude" : "DeepSeek";
+      Jv *previous = claude ? claude_store_get(chatKey) : deepseek_store_get(chatKey), *entry = jv_obj();
       jv_sets(entry, "role", "user");
       jv_sets(entry, "sender", senderLabel);
       jv_sets(entry, "text", *effectiveText ? effectiveText : "[附件]");
@@ -1004,15 +1061,15 @@ static void handle_incoming(void *arg) {
       if (msgId) {
         Jv *tag = jv_obj();
         jv_sets(tag, "chatKey", chatKey);
-        jv_sets(tag, "via", "claude");
+        jv_sets(tag, "via", viaName);
         jv_setn(tag, "contextEpoch", jv_getn(previous, "epoch", 0));
         ledger_tag(msgId, tag);
       }
-      history_record(chatKey, "claude", jv_geti(previous, "epoch", 0), jv_get(previous, "history"), entry);
+      history_record(chatKey, viaName, jv_geti(previous, "epoch", 0), jv_get(previous, "history"), entry);
       jv_free(entry);
       jv_free(previous);
       if (ahead > 0 && job->generation == q->generation) {
-        SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .senderName = "Claude", .notAnswer = true, .buttons = STOP_BUTTON, .nButtons = 1,
+        SendOpts o = {.chatKey = chatKey, .msgId = msgId, .noRecordHistory = true, .senderName = senderTag, .notAnswer = true, .buttons = STOP_BUTTON, .nButtons = 1,
                       .cfg = cfg, .content = tfmt("前面还有 %d 条在处理，这条排上队了（发 /stop 可以全部取消）。", ahead)};
         qq_say(&o);
       }
@@ -1684,6 +1741,7 @@ void gateway_credentials_changed(void) {
 static void config_watch(void *unused) {
   free_idle_slots(&g_geminiQ);
   free_idle_slots(&g_claudeQ);
+  free_idle_slots(&g_deepseekQ);
   gateway_credentials_changed();
 }
 
@@ -1794,6 +1852,7 @@ void gateway_bot_stop(void) {
   g_running = false;
   g_stopping = true;
   for (Slot *s = g_claudeQ; s; s = s->next) queue_cancel(s);
+  for (Slot *s = g_deepseekQ; s; s = s->next) queue_cancel(s);
   for (Slot *s = g_geminiQ; s; s = s->next) queue_cancel(s);
   end_connections();
   cli_stop_all();

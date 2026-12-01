@@ -14,6 +14,7 @@ export interface HostState {
   needsCredentials?: boolean;
   autostart?: boolean;
   theme?: string; // the theme preference kept by the host (theme.ts)
+  introDone?: boolean; // whether the first-run intro has been completed
 }
 
 export interface ClientInfo {

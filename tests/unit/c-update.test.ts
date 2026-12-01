@@ -39,10 +39,10 @@ test('release selection requires a newer stable tag and a verified repository as
   }
 });
 
-test('exit helper replaces a verified executable and preserves the old file if the download is corrupt or the exe is locked', { skip }, async t => {
+test('exit helper replaces a verified executable even while a companion exe runs, and preserves the old file if corrupt or hard-locked', { skip }, async t => {
   const original = fs.readFileSync(exe);
   const next = Buffer.concat([original, Buffer.from('verified test overlay')]);
-  for (const scenario of ['verified', 'corrupt', 'locked']) {
+  for (const scenario of ['verified', 'companion', 'corrupt', 'locked']) {
     const project = fs.mkdtempSync(path.join(os.tmpdir(), 'qqbot-update-test-'));
     t.after(() => fs.promises.rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
     const installedPath = path.join(project, 'QQBot.exe');
@@ -56,17 +56,21 @@ test('exit helper replaces a verified executable and preserves the old file if t
     const lock = scenario === 'locked' ? spawn('powershell.exe', ['-NoProfile', '-Command',
       '$ErrorActionPreference="Stop"; $stream=[IO.File]::OpenRead($env:QQBOT_TEST_UPDATE_EXE); [Console]::WriteLine("ready"); [void][Console]::ReadLine(); $stream.Dispose()'],
     { windowsHide: true, env: { ...process.env, QQBOT_TEST_UPDATE_EXE: installedPath }, stdio: ['pipe', 'pipe', 'inherit'] }) : undefined;
+    const companion = scenario === 'companion' ? spawn(installedPath, ['mcp-stdio'],
+      { windowsHide: true, env: { ...process.env, QQ_BOT_DATA_DIR: path.join(project, 'data') }, stdio: ['pipe', 'pipe', 'pipe'] }) : undefined;
     const closed = lock ? once(lock, 'close') : undefined;
+    const companionClosed = companion ? once(companion, 'close') : undefined;
     try {
       if (lock) await Promise.race([
         once(lock.stdout, 'data').then(([chunk]) => assert.match(String(chunk), /ready/)),
         closed!.then(() => assert.fail('could not hold the executable open')),
       ]);
+      if (companion) await new Promise(resolve => setTimeout(resolve, 150));
       await promisify(execFile)(installedPath, ['dev', 'update-exit'], { windowsHide: true, timeout: 10000,
         env: { ...process.env, QQ_BOT_DATA_DIR: path.join(project, 'data') } });
       const deadline = Date.now() + 8000;
       while (fs.existsSync(pending) && !fs.existsSync(failure) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30));
-      const installedNext = scenario === 'verified';
+      const installedNext = scenario === 'verified' || scenario === 'companion';
       assert.equal(fs.existsSync(pending), !installedNext);
       assert.equal(fs.existsSync(failure), !installedNext);
       assert.equal(hash(fs.readFileSync(installedPath)), hash(installedNext ? next : original));
@@ -75,6 +79,10 @@ test('exit helper replaces a verified executable and preserves the old file if t
       if (lock) {
         lock.stdin.end();
         await closed;
+      }
+      if (companion) {
+        companion.kill();
+        await companionClosed;
       }
     }
   }

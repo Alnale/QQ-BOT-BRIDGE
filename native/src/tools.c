@@ -181,9 +181,15 @@ static bool is_active_gemini_turn(const char *chatKey, const char *msgId) {
   return target && *target && ledger_flag(target, "geminiActive");
 }
 
+static bool is_active_deepseek_turn(const char *chatKey, const char *msgId) {
+  char *target = reply_target_msg_id(chatKey, msgId);
+  return target && *target && ledger_flag(target, "deepseekActive");
+}
+
 static void take_over_after_send(const char *persona, const char *chatKey, const char *msgId, const Jv *args) {
   if (!persona || !*persona || !chatKey || !*chatKey) return;
-  if (str_eq(persona, "哈基米") || is_active_gemini_turn(chatKey, msgId)) return;
+  if (str_eq(persona, "哈基米") || str_eq(persona, "DeepSeek") ||
+      is_active_gemini_turn(chatKey, msgId) || is_active_deepseek_turn(chatKey, msgId)) return;
   const Config *cfg = config_load();
   if (!str_eq(persona, cfg->agyMcpClient) && !mcp_bridge_online(persona)) return;
   Jv *state = state_read();
@@ -481,8 +487,9 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   if (!jv_is(args, JV_OBJ)) args = empty = jv_obj();
   Jv *out = refuse_if_stopped(name, args);
   const char *chatKey = sarg(args, "chat_key"), *msgId = sarg(args, "msg_id");
-  // Fallback when resident agy stripped QQ_BOT_MANAGED_AGY: an active Gemini turn speaks as 哈基米.
+  // Fallback when resident agy/dsh calls MCP tools during an active managed turn.
   if (!str_eq(persona, "哈基米") && is_active_gemini_turn(chatKey, msgId)) persona = "哈基米";
+  else if (!str_eq(persona, "DeepSeek") && is_active_deepseek_turn(chatKey, msgId)) persona = "DeepSeek";
   char *error = NULL;
   if (out) goto done;
 

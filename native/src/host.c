@@ -445,11 +445,12 @@ bool host_set_autostart(bool on) {
   return true;
 }
 
-// ---- the window's theme ----
-// The UI theme chosen in 设置 (data\ui.json): "system" follows Windows, or "light", "dark" and
-// "molten" (熔流, the dark crimson liquid-metal theme). The page gets it in its <html> tag before it
-// paints and in every host state; the native frame and the WebView's backdrop follow it too.
+// ---- the window's theme & UI prefs ----
+// The UI preferences kept in data\ui.json: theme ("system" follows Windows, or "light", "dark" and
+// "molten") and whether the first-run intro has been completed. The page gets them in its <html> tag
+// before it paints and in every host state; the native frame and the WebView's backdrop follow theme.
 static char g_themePref[16] = "system";
+static bool g_introDone = false;
 
 static bool theme_valid(const char *t) {
   return str_eq(t, "system") || str_eq(t, "light") || str_eq(t, "dark") || str_eq(t, "molten");
@@ -461,6 +462,7 @@ static void theme_load(void) {
   free(f);
   const char *t = jv_gets(ui, "theme", "system");
   if (theme_valid(t)) snprintf(g_themePref, sizeof g_themePref, "%s", t);
+  g_introDone = jv_getb(ui, "introDone");
   jv_free(ui);
 }
 
@@ -469,18 +471,19 @@ static void theme_save(void) {
   Jv *ui = json_read_file(f);
   if (!ui) ui = jv_obj();
   jv_sets(ui, "theme", g_themePref);
+  jv_setb(ui, "introDone", g_introDone);
   json_write_atomic(f, ui);
   jv_free(ui);
   free(f);
 }
 
-// The page HTML with the chosen theme in its <html> tag, so the first paint is already themed.
+// The page HTML with the chosen theme and intro state in its <html> tag, so the first paint is already ready.
 static wchar_t *themed_html(const char *html) {
   const char *at = strstr(html, "<html");
   if (!at) return u8_to_w(html);
   size_t head = (size_t)(at - html) + 5, n = strlen(html);
-  char attr[48];
-  int a = snprintf(attr, sizeof attr, " data-theme-pref=\"%s\"", g_themePref);
+  char attr[96];
+  int a = snprintf(attr, sizeof attr, " data-theme-pref=\"%s\"%s", g_themePref, g_introDone ? " data-intro-done=\"1\"" : "");
   char *out = xmalloc(n + (size_t)a + 1);
   memcpy(out, html, head);
   memcpy(out + head, attr, (size_t)a);
@@ -527,6 +530,7 @@ static void send_host_state(void) {
   if (!o) return;
   jv_setb(o, "autostart", host_autostart_on());
   jv_sets(o, "theme", g_themePref);
+  jv_setb(o, "introDone", g_introDone);
   char *s = jv_stringify(o, 0);
   page_post(s);
   free(s);
@@ -915,6 +919,11 @@ static void on_page_message(const char *json) {
       apply_theme();
     }
     send_host_state();
+  } else if (str_eq(kind, "intro-done")) {
+    if (!g_introDone) {
+      g_introDone = true;
+      theme_save();
+    }
   } else if (str_eq(kind, "open-context")) {
     open_context(msg);
   } else if (str_eq(kind, "open")) {
@@ -1016,7 +1025,7 @@ static HRESULT STDMETHODCALLTYPE on_context_message(ICoreWebView2WebMessageRecei
     send_context_target();
   } else if (str_eq(kind, "context-backend")) {
     const char *backend = jv_gets(msg, "backend", "");
-    if (str_eq(backend, "agy") || str_eq(backend, "claude")) {
+    if (str_eq(backend, "agy") || str_eq(backend, "claude") || str_eq(backend, "deepseek")) {
       jv_sets(g_contextTarget, "backend", backend);
       send_context_target();
     }
@@ -1177,7 +1186,8 @@ static ICoreWebView2CreateCoreWebView2ControllerCompletedHandler contextControll
 static void open_context(const Jv *request) {
   if (!g_environment || g_quitting) return;
   const char *chat = jv_gets(request, "chatKey", ""), *backend = jv_gets(request, "backend", "");
-  if ((!str_starts(chat, "c2c:") && !str_starts(chat, "group:")) || (!str_eq(backend, "agy") && !str_eq(backend, "claude"))) return;
+  if ((!str_starts(chat, "c2c:") && !str_starts(chat, "group:")) ||
+      (!str_eq(backend, "agy") && !str_eq(backend, "claude") && !str_eq(backend, "deepseek"))) return;
   if (g_contextWindow && str_eq(chat, jv_gets(g_contextTarget, "chatKey", "")) &&
       str_eq(backend, jv_gets(g_contextTarget, "backend", ""))) {
     g_contextClosing = false;

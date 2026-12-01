@@ -161,6 +161,7 @@ export class Harness {
       // Gemini and Claude run through stand-ins for their CLIs, never a real model.
       AGY_BIN: path.join(FIXTURES, 'fake-agy.mjs'),
       CLAUDE_BIN: path.join(FIXTURES, 'fake-claude.mjs'),
+      DSH_BIN: path.join(FIXTURES, 'fake-dsh.mjs'),
       QQ_STREAM_C2C: 'false',
       QQ_GEMINI_TIMEOUT_MS: '6000',
       QQ_MCP_PORT: String(this.mcpPort),

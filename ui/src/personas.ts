@@ -12,6 +12,7 @@ type Fields = { id?: string; name?: string; text?: string; if_revision?: number;
 const targets = {
   claude: { label: 'Claude', effect: '新启动的 Claude 会话会载入这套人设。已运行的 Claude 常驻进程需要重启。' },
   gemini: { label: 'Gemini', effect: '从下一条 Gemini QQ 消息生效。已连接的 Gemini MCP 客户端重新连接后会收到新指引。' },
+  deepseek: { label: 'DeepSeek', effect: '从下一条 DeepSeek QQ 消息生效。' },
   'third-party': { label: '第三方', effect: '通过 QQ Bot MCP 发送给第三方客户端。重新连接可取到最新指引。' },
 } as const;
 type Target = keyof typeof targets;

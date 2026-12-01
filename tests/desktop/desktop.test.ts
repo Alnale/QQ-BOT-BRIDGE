@@ -119,13 +119,16 @@ class Page {
 
   async screenshot(file: string): Promise<void> {
     const clip = await this.js(`(() => {
-      const select = document.getElementById('chat-model');
-      const trigger = select.getBoundingClientRect();
-      const menu = [...select.querySelectorAll('optgroup')].map(g => g.getBoundingClientRect());
-      const x = Math.max(0, trigger.left - 22);
-      const y = Math.max(0, Math.min(trigger.top, ...menu.map(r => r.top)) - 22);
-      return { x, y, width: Math.min(innerWidth - x, trigger.width + 44),
-        height: Math.min(innerHeight - y, Math.max(trigger.bottom, ...menu.map(r => r.bottom)) - y + 22), scale: 1 };
+      const trigger = document.getElementById('chat-model').getBoundingClientRect();
+      const menuEl = document.getElementById('chat-model-menu');
+      const rects = [trigger];
+      if (menuEl && !menuEl.hidden) rects.push(menuEl.getBoundingClientRect());
+      const x = Math.max(0, Math.min(...rects.map(r => r.left)) - 22);
+      const y = Math.max(0, Math.min(...rects.map(r => r.top)) - 22);
+      const right = Math.max(...rects.map(r => r.right));
+      const bottom = Math.max(...rects.map(r => r.bottom));
+      return { x, y, width: Math.min(innerWidth - x, right - x + 22),
+        height: Math.min(innerHeight - y, bottom - y + 22), scale: 1 };
     })()`);
     const { data } = await this.send('Page.captureScreenshot', {format:'png', clip});
     fs.writeFileSync(file, Buffer.from(data, 'base64'));
@@ -245,6 +248,28 @@ test('the first-run intro and replay move through all three theme cards without 
     assert.equal(await page.js('window.introSnapshots'), 0);
     assert.equal(page.rendererCrashes, 0);
     await page.untilTrue('document.getElementById("app")?.dataset.state === "online"', 'console still online');
+    phase = 'verifying intro stays dismissed across restarts';
+    assert.equal(h.readJson('ui.json').introDone, true);
+    await page.click('#nav [data-page=settings]');
+    const firstClosed = new Promise((r) => (h as any).gateway.once('exit', r));
+    await page.clickText('#page-settings button', '退出');
+    await page.click('#confirmOk');
+    assert.equal(await Promise.race([firstClosed, sleep(10000).then(() => 'still running')]), 0);
+    page.close();
+    (h as any).wsMessages.length = 0;
+    const port2 = await freePort();
+    const reopened = spawn(EXE, [], { env: { ...h.env, WEBVIEW2_USER_DATA_FOLDER: path.join(h.tmp, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port2}`, QQBOT_DEVTOOLS: '1' }, stdio: 'ignore' });
+    (h as any).gateway = reopened;
+    await h.ready();
+    const page2 = new Page();
+    try {
+      await page2.connect(port2, undefined, false);
+      await page2.untilTrue('document.getElementById("app")?.dataset.state === "online"', 'reopened console online');
+      assert.equal(await page2.js('!!document.getElementById("intro")'), false);
+      assert.equal(await page2.js('document.documentElement.dataset.introDone'), '1');
+    } finally {
+      page2.close();
+    }
   } catch (error) {
     throw new Error(`Intro failed while ${phase}`, { cause: error });
   } finally {
@@ -369,30 +394,57 @@ test('the desktop window drives the bot in-process', { skip, timeout: 120_000 },
     assert.equal(await new Promise((r) => second.once('exit', r)), 0);
     assert.equal(app.exitCode, null);
 
-    // Chats offer the Gemini (agy) and Claude families and display old reasoning-tier IDs by model name.
+    // Chats offer the Gemini (agy) and Claude families with a right-side reasoning-tier picker on hover (default medium).
     const ownerChat = 'c2c:D46A24819925CA0DF842F572358C8120';
     h.c2c('old-model', '/model claude-opus low');
     await h.waitFor(() => h.readJson('state.json').chats[ownerChat]?.model === 'claude-code-opus-low');
     await page.click('[data-page=chats]');
-    await page.until('#page-chats tbody', (s) => s.includes('Claude 5.5 Opus'), 'chat row with model label');
+    await page.until('#page-chats tbody', (s) => s.includes('Claude 5.5 Opus · 低'), 'chat row with model and tier label');
     await page.click('#page-chats tbody tr');
-    assert.deepEqual(await page.js("[...document.querySelectorAll('#chat-model optgroup')].map(g => [g.label, ...[...g.children].map(o => o.textContent)])"), [
+    assert.equal(await page.js("document.querySelector('#chat-model').dataset.value"), 'claude-code-opus-low');
+    assert.match(await page.text('#chat-model'), /5\.5 Opus[\s\S]*低/);
+    await page.click('#chat-model');
+    assert.equal(await page.js("document.getElementById('chat-model-menu').hidden"), false);
+    assert.deepEqual(await page.js("[...document.querySelectorAll('#chat-model-menu .model-group')].map(g => [g.dataset.family, ...[...g.querySelectorAll('.model-item-name')].map(o => o.textContent)])"), [
       ['Gemini', '4 Carbon', '4 Neon', '4 Hydrogen'],
       ['Claude', '5.5 Opus', '5.5 Sonnet', '5.5 Haiku'],
+      ['DeepSeek', 'V4.1 Flash', 'V4 Pro'],
     ]);
-    assert.equal(await page.js("document.querySelector('#chat-model').selectedOptions[0].textContent"), '5.5 Opus');
-    await page.js("document.querySelector('#chat-model').focus()");
-    const pickerState = () => page.js("(() => { const s = document.querySelector('#chat-model'); return [s.matches(':open'), s.disabled, document.activeElement === s, getComputedStyle(s).appearance]; })()");
-    await page.key('ArrowDown', 'ArrowDown', 40, 1);
-    assert.deepEqual(await pickerState(), [true, false, false, 'base-select']);
+    // Hovering each model updates the right-side tier list to match Gemini, Claude and DeepSeek tiers.
+    const hoverModel = async (prefix: string) => {
+      const point = await page.js<{ x: number; y: number }>(`(() => {
+        const el = document.querySelector('#chat-model-menu .model-item[data-prefix="${prefix}"]');
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await page.send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
+    };
+    await hoverModel('gemini-4-carbon');
+    assert.deepEqual(await page.js("[...document.querySelectorAll('#chat-model-menu .tier-item')].map(t => t.dataset.tier)"), ['low', 'medium', 'high']);
+    assert.equal(await page.js("document.querySelector('#chat-model-menu .tier-item.preselected')?.dataset.tier"), 'medium');
+    await hoverModel('gemini-4-neon');
+    assert.deepEqual(await page.js("[...document.querySelectorAll('#chat-model-menu .tier-item')].map(t => t.dataset.tier)"), ['low', 'medium', 'high', 'xhigh']);
+    await hoverModel('deepseek-flash');
+    assert.deepEqual(await page.js("[...document.querySelectorAll('#chat-model-menu .tier-item')].map(t => t.dataset.tier)"), ['off', 'low', 'high', 'max']);
+    assert.equal(await page.js("document.querySelector('#chat-model-menu .tier-item.preselected')?.dataset.tier"), 'high');
+    await hoverModel('claude-code-sonnet');
+    assert.deepEqual(await page.js("[...document.querySelectorAll('#chat-model-menu .tier-item')].map(t => t.dataset.tier)"), ['low', 'medium', 'high', 'xhigh', 'max']);
     if (process.env.QQBOT_TEST_MODEL_PREVIEW) await page.screenshot(process.env.QQBOT_TEST_MODEL_PREVIEW);
-    await page.key('Escape', 'Escape', 27);
-    assert.equal(await page.js("document.querySelector('#chat-model').matches(':open')"), false);
-    await page.js("(() => { const s = document.querySelector('#chat-model'); s.value = 'claude-code-sonnet-high'; s.dispatchEvent(new Event('change')); })()");
-    assert.equal(await page.js("document.querySelector('#chat-model').value"), 'claude-code-sonnet-high');
+    // Clicking a model directly picks the default medium tier.
+    await page.click('#chat-model-menu .model-item[data-prefix="claude-code-sonnet"]');
+    assert.equal(await page.js("document.getElementById('chat-model-menu').hidden"), true);
+    assert.equal(await page.js("document.querySelector('#chat-model').dataset.value"), 'claude-code-sonnet-medium');
     await page.clickText('#page-chats .actionbar button', '切换模型');
-    await page.until('#page-chats .msg', (s) => s.includes('Claude 5.5 Sonnet'), 'model switched');
-    assert.equal(h.readJson('state.json').chats[ownerChat]?.model, 'claude-code-sonnet-high');
+    await page.until('#page-chats .msg', (s) => s.includes('Claude 5.5 Sonnet · 中'), 'model switched with default medium tier');
+    assert.equal(h.readJson('state.json').chats[ownerChat]?.model, 'claude-code-sonnet-medium');
+    // Selecting an explicit tier from the right-side list applies that tier.
+    await page.click('#chat-model');
+    await hoverModel('claude-code-sonnet');
+    await page.click('#chat-model-menu .tier-item[data-tier="max"]');
+    assert.equal(await page.js("document.querySelector('#chat-model').dataset.value"), 'claude-code-sonnet-max');
+    await page.clickText('#page-chats .actionbar button', '切换模型');
+    await page.until('#page-chats .msg', (s) => s.includes('Claude 5.5 Sonnet · 最高'), 'model switched to max tier');
+    assert.equal(h.readJson('state.json').chats[ownerChat]?.model, 'claude-code-sonnet-max');
     await page.clickText('#page-chats .actionbar button', '跟随默认');
     await page.until('#page-chats .msg', (s) => s.includes('已恢复'), 'model reset');
     assert.equal(h.readJson('state.json').chats[ownerChat]?.model, undefined);
