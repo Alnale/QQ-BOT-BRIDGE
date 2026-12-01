@@ -338,7 +338,7 @@ export function setMark(state: string, name: string): void {
 
 // ---- pointer feedback ----
 
-const LIT = 'button, tr.row, .library-row, .library-more summary, .library-tabs label, .check';
+const LIT = 'button, tr.row, .library-row, .library-more summary, .library-tabs label, .check, .facts > div';
 
 function pointerLight(): void {
   document.addEventListener(

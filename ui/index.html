@@ -25,6 +25,9 @@
       <!-- one floating bar of liquid glass: who the bot is, where you are, and start / restart / stop -->
       <header class="top">
         <div class="brand">
+          <button class="help-trigger" id="btnHelp" type="button" title="帮助与接入指南（F1）" aria-label="打开帮助与接入指南">
+            <span class="help-trigger-icon" aria-hidden="true">?</span>
+          </button>
           <div class="marquee">
             <div class="botname" id="botName" data-text="QQ Bot">QQ Bot</div>
             <div class="status-line">
@@ -63,6 +66,8 @@
       </section>
 
       <footer class="statusbar" id="statusbar"></footer>
+
+      <section class="help-screen" id="help-screen" aria-label="帮助与接入指南" hidden></section>
     </div>
 
     <dialog id="confirm">

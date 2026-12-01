@@ -120,8 +120,13 @@ function openContext(id: string): void {
   if (s) post({ kind: 'open-context', chatKey: s.chatKey, backend: s.backend, title: s.label || s.chatKey });
 }
 
-function fact(label: string, value: string, cls = '', unit = ''): HTMLElement {
-  return h('div', { class: cls }, h('dt', null, label), h('dd', { title: value + unit }, value, unit ? h('small', null, unit) : null));
+function fact(label: string, value: string, cls = '', unit = '', sub = ''): HTMLElement {
+  return h(
+    'div',
+    { class: cls, title: sub ? `${label}：${value}${unit}（${sub}）` : `${label}：${value}${unit}` },
+    h('dt', null, h('span', { class: 'fact-label' }, label), sub ? h('span', { class: 'fact-sub', title: sub }, sub) : null),
+    h('dd', { title: value + unit }, value, unit ? h('small', null, unit) : null),
+  );
 }
 
 function renderDetail(): void {
@@ -139,12 +144,12 @@ function renderDetail(): void {
   const mem = s.stats ? String(s.stats.memoryMb) : '—';
   const kids = s.stats?.children?.length ? s.stats.children.map((c) => `${c.name} ${c.mb} MB`).join('，') : '';
   facts.replaceChildren(
-    fact('已处理', String(s.turns), 'num', '轮'),
-    fact(kids ? `内存（含 ${kids}）` : '内存（含子进程）', mem, 'num', s.stats ? 'MB' : ''),
-    fact('PID', s.pid ? String(s.pid) : '—', 'num'),
-    fact('最近活动', ago(s.lastActiveAt)),
-    fact('模型', s.model || '默认模型', 'wide'),
-    fact('会话', s.convId || '—', 'wide mono'),
+    fact('已处理', String(s.turns), 'num fact-turns', '轮'),
+    fact('内存', mem, 'num fact-mem', s.stats ? 'MB' : '', kids ? `含 ${kids}` : '含子进程'),
+    fact('PID', s.pid ? String(s.pid) : '—', 'num fact-pid'),
+    fact('最近活动', ago(s.lastActiveAt), 'metric fact-active'),
+    fact('模型', s.model || '默认模型', 'wide fact-model'),
+    fact('会话', s.convId || '—', 'wide mono fact-conv'),
   );
   btnStop.disabled = s.state === 'exited';
   btnStop.textContent = s.state === 'busy' ? '中断并停止' : '停止';

@@ -381,12 +381,14 @@ static Jv *send_item(const Jv *args, const char *persona) {
     return tool_error("qq_bot_library", "Cannot open the stored media file");
   }
   Jv *send = jv_obj();
-  const char *keys[] = {"chat_key", "msg_id", "private_to_sender"};
+  const char *keys[] = {"chat_key", "msg_id", "private_to_sender", "content"};
   for (size_t i = 0; i < ARRAYSIZE(keys); i++) if (jv_has(args, keys[i])) jv_set(send, keys[i], jv_clone(jv_get(args, keys[i])));
   if (text) jv_sets(send, "content", jv_gets(item, "text", ""));
   else {
     jv_sets(send, "file_path", path);
     jv_setn(send, "file_type", str_eq(jv_gets(item, "kind", ""), "video") ? 2 : 1);
+    if (jv_getb(item, "hakimi_sticker") || str_starts(jv_gets(item, "name", ""), "哈基米表情"))
+      jv_setb(send, "_hakimi_sticker", true);
   }
   Jv *result = handle_tool_call(text ? "qq_bot_reply" : "qq_bot_send_media", send, persona);
   if (pin != INVALID_HANDLE_VALUE) {

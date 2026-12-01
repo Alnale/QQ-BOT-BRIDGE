@@ -78,13 +78,48 @@ static const char *sarg(const Jv *args, const char *key) {
   return jv_is(v, JV_STR) ? v->s : NULL;
 }
 
-// The built-in stickers (agy-meme) all show 哈基米 herself. Others may borrow them, but the caption says so.
+// The built-in stickers (agy-meme) and their copies imported into data/library all show 哈基米 herself.
+// Gemini/哈基米 sends them as her own without any disclaimer; other personas say they are borrowed.
+static bool is_gemini_persona(const char *persona, const Config *cfg) {
+  if (!persona || !*persona || str_eq(persona, "哈基米") || str_eq(persona, "agy") ||
+      str_eq(persona, "antigravity") || str_eq(persona, "antigravity-client")) return true;
+  return cfg && cfg->agyMcpClient && *cfg->agyMcpClient && str_eq(persona, cfg->agyMcpClient);
+}
+
+static bool is_library_hakimi_sticker(const wchar_t *full) {
+  char *libDir = data_path("library");
+  wchar_t *wlib = u8_to_w(libDir), libFull[MAX_PATH * 2];
+  free(libDir);
+  DWORD ln = GetFullPathNameW(wlib, MAX_PATH * 2, libFull, NULL);
+  free(wlib);
+  if (!ln || ln >= MAX_PATH * 2) return false;
+  if (libFull[ln - 1] != L'\\' && ln + 1 < MAX_PATH * 2) libFull[ln++] = L'\\', libFull[ln] = 0;
+  if (wcslen(full) <= ln || _wcsnicmp(full, libFull, ln) != 0) return false;
+  const wchar_t *base = full + ln;
+  if (wcschr(base, L'\\') || wcschr(base, L'/')) return false;
+  const wchar_t *dot = wcsrchr(base, L'.');
+  if (!dot || dot == base) return false;
+  wchar_t metaW[MAX_PATH * 2];
+  size_t stemLen = (size_t)(dot - full);
+  if (stemLen + 6 >= MAX_PATH * 2) return false;
+  memcpy(metaW, full, stemLen * sizeof(wchar_t));
+  wcscpy(metaW + stemLen, L".json");
+  char *metaPath = w_to_u8(metaW);
+  Jv *meta = json_read_file(metaPath);
+  free(metaPath);
+  if (!meta) return false;
+  bool isSticker = jv_getb(meta, "hakimi_sticker") || str_starts(jv_gets(meta, "name", ""), "哈基米表情");
+  jv_free(meta);
+  return isSticker;
+}
+
 static bool is_hakimi_sticker(const char *filePath) {
   if (!filePath || !*filePath) return false;
   wchar_t *w = u8_to_w(filePath), full[MAX_PATH * 2];
   DWORD n = GetFullPathNameW(w, MAX_PATH * 2, full, NULL);
   free(w);
   if (!n || n >= MAX_PATH * 2) return false;
+  if (is_library_hakimi_sticker(full)) return true;
   wchar_t home[MAX_PATH];
   DWORD hn = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
   if (!hn || hn >= MAX_PATH) return false;
@@ -95,9 +130,9 @@ static bool is_hakimi_sticker(const char *filePath) {
   return wcslen(full) > dl && _wcsnicmp(full, dir, dl) == 0;
 }
 
-static char *borrowed_sticker_caption(const char *filePath, const char *content) {
+static char *borrowed_sticker_caption(const char *filePath, const char *content, bool knownSticker) {
   char *text = ttrim(content ? content : "");
-  if (!is_hakimi_sticker(filePath)) return text;
+  if (!knownSticker && !is_hakimi_sticker(filePath)) return text;
   // already says it in the sender's own words: /借.{0,6}哈基米/
   wchar_t *w = u8_to_w(text);
   bool says = false;
@@ -139,8 +174,16 @@ static Jv *with_replies_left(Jv *res, const char *chatKey, const char *msgId) {
 // A stdio bridge (agy and other third-party clients that read the QQ inbox) takes a chat over as
 // soon as it sends something there: the owner's next messages wait in its inbox instead of going
 // to the chat's own model. The chat's model is untouched, so releasing restores it.
-static void take_over_after_send(const char *persona, const char *chatKey, const Jv *args) {
+// Gateway-owned resident Gemini turns (persona "哈基米" or an active Gemini turn on msg_id) never
+// lock the chat, even if agy stripped custom env vars when spawning mcp-stdio.
+static bool is_active_gemini_turn(const char *chatKey, const char *msgId) {
+  char *target = reply_target_msg_id(chatKey, msgId);
+  return target && *target && ledger_flag(target, "geminiActive");
+}
+
+static void take_over_after_send(const char *persona, const char *chatKey, const char *msgId, const Jv *args) {
   if (!persona || !*persona || !chatKey || !*chatKey) return;
+  if (str_eq(persona, "哈基米") || is_active_gemini_turn(chatKey, msgId)) return;
   const Config *cfg = config_load();
   if (!str_eq(persona, cfg->agyMcpClient) && !mcp_bridge_online(persona)) return;
   Jv *state = state_read();
@@ -237,7 +280,7 @@ static Jv *call_shared_tool(const char *name, const Jv *args, const char *chatKe
     CardOpts o = {.chatKey = chatKey, .msgId = msgId, .title = sarg(args, "title"), .description = sarg(args, "description"), .url = sarg(args, "url"),
                   .picUrl = sarg(args, "pic_url"), .privateTo = privateTo, .senderName = persona, .cfg = cfg};
     r = qq_send_card(&o, &e);
-    if (r) take_over_after_send(persona, chatKey, args);
+    if (r) take_over_after_send(persona, chatKey, msgId, args);
   } else if (str_eq(tool, "recall")) {
     const char *messageId = sarg(args, "message_id");
     if (!messageId || !*messageId) {
@@ -438,6 +481,8 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   if (!jv_is(args, JV_OBJ)) args = empty = jv_obj();
   Jv *out = refuse_if_stopped(name, args);
   const char *chatKey = sarg(args, "chat_key"), *msgId = sarg(args, "msg_id");
+  // Fallback when resident agy stripped QQ_BOT_MANAGED_AGY: an active Gemini turn speaks as 哈基米.
+  if (!str_eq(persona, "哈基米") && is_active_gemini_turn(chatKey, msgId)) persona = "哈基米";
   char *error = NULL;
   if (out) goto done;
 
@@ -502,7 +547,7 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
       out = tool_error(name, e.message);
       goto done;
     }
-    take_over_after_send(persona, chatKey, args);
+    take_over_after_send(persona, chatKey, msgId, args);
     // The CLI that sent this answered in text itself, so the gateway does not send its final text too.
     const char *used = jv_gets(res, "usedMsgId", NULL);
     char *target = used && *used ? tdup(used) : reply_target_msg_id(chatKey, msgId);
@@ -532,13 +577,14 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
     }
     const char *filePath = sarg(args, "file_path"), *content = sarg(args, "content");
     double ft = arg_num(args, "file_type");
+    const Config *cfg = config_load();
     MediaOpts o = {.chatKey = chatKey, .filePath = filePath, .url = sarg(args, "url"), .fileType = isnan(ft) || !ft ? 1 : (int)ft,
-                   // Anyone but 哈基米 sending one of her built-in stickers says it is borrowed.
-                   .content = str_eq(persona, "哈基米") ? (content ? content : "") : borrowed_sticker_caption(filePath, content), .msgId = msgId,
+                   // Anyone but Gemini/哈基米 sending one of her stickers says it is borrowed.
+                   .content = is_gemini_persona(persona, cfg) ? (content ? content : "") : borrowed_sticker_caption(filePath, content, jv_getb(args, "_hakimi_sticker")), .msgId = msgId,
                    .privateTo = privateTo, .senderName = persona};
     QErr e = {0};
     Jv *res = qq_send_media(&o, &e);
-    if (res) take_over_after_send(persona, chatKey, args);
+    if (res) take_over_after_send(persona, chatKey, msgId, args);
     out = res ? tool_result(with_replies_left(res, chatKey, msgId), false) : tool_error(name, e.message);
     goto done;
   }

@@ -152,6 +152,11 @@ void gemini_run_turn(const Turn *t) {
     if (jv_getn(history->items[i], "seq", 0) < t->currentUserSeq) jv_push(prior, jv_clone(history->items[i]));
   jv_free(st);
 
+  if (t->msgId && *t->msgId) {
+    Jv *active = jv_obj();
+    jv_setb(active, "geminiActive", true);
+    ledger_tag(t->msgId, active);
+  }
   GeminiCtx g = {t, modelKey};
   CliResult r = {0};
   bool have = false;
@@ -163,6 +168,11 @@ void gemini_run_turn(const Turn *t) {
     if (!have) log_line("INFO", tfmt("Gemini conversation %s not found in agy, starting a new one", conv), NULL);
   }
   if (!have && !is_cancelled_msg(t->msgId)) r = gemini_attempt(t, &g, NULL, prior, 0);
+  if (t->msgId && *t->msgId) {
+    Jv *done = jv_obj();
+    jv_setb(done, "geminiActive", false);
+    ledger_tag(t->msgId, done);
+  }
   jv_free(prior);
   jv_free(byModel);
 
@@ -224,8 +234,9 @@ static CliResult claude_attempt(const Turn *t, const char *convId, bool resume, 
 }
 
 static void claude_dispatch_with(const Turn *t, ClaudeReply reply) {
-  // Claude runs on the owner's account, so fail closed unless the sender is on the Claude allowlist.
-  if (!t->senderId || !*t->senderId || !strlist_has(&t->cfg->claudeAllowedUsers, t->senderId)) {
+  // In allowed groups the group's active model (chosen by the owner) answers all group members.
+  // In private chats, Claude remains limited to the owner allowlist.
+  if (!str_eq(t->type, "group") && (!t->senderId || !*t->senderId || !strlist_has(&t->cfg->claudeAllowedUsers, t->senderId))) {
     log_line("ERROR", tfmt("Claude backend refused for %s: not the owner", t->senderId ? t->senderId : "undefined"), NULL);
     reply(t, "Claude 仅对机器人管理员开放，发 /model default 可以换回 Gemini。", true);
     return;

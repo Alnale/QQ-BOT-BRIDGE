@@ -5,8 +5,9 @@
 #define MEDIA_HARD_LIMIT (200LL * 1024 * 1024)
 #include "base.h"
 #include "jv.h"
+#include "version.h"
 
-#define GATEWAY_VERSION "v2.0"
+#define GATEWAY_VERSION "v" QQBOT_RELEASE_VERSION
 #define OWNER_OPENID "D46A24819925CA0DF842F572358C8120"   // the owner's openid
 #define PASSIVE_REPLY_LIMIT 4
 #define PASSIVE_WINDOW_MS (60LL * 60 * 1000)

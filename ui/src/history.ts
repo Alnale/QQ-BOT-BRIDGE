@@ -1,7 +1,9 @@
 import { api, post } from './bridge.ts';
 import { $, h } from './util.ts';
 import { EASE_OUT, initMotion, reduced } from './motion.ts';
+import { initTheme } from './theme.ts';
 
+initTheme();
 initMotion();
 
 interface Context { chatKey: string; backend: 'agy' | 'claude'; title: string }

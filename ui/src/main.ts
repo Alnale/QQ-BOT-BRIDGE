@@ -9,12 +9,14 @@ import { initLibrary } from './library.ts';
 import { initPersonas } from './personas.ts';
 import { initSessions, onDelta, onLog } from './sessions.ts';
 import { initSettings } from './settings.ts';
+import { closeHelp, initHelp, isHelpOpen, openHelp } from './help.ts';
 import type { GatewayLine, LogEntry, Overview, Session } from './types.ts';
 import { $, confirmDialog, h, load, save, toast } from './util.ts';
 import { initCaret } from './caret.ts';
 import { cut, initMotion, moveLens, setMark } from './motion.ts';
 import { initGlassLight, liquid } from './glass.ts';
 import { auroraPage, initAurora } from './aurora.ts';
+import { initTheme, syncThemePref } from './theme.ts';
 
 const PAGES: Page[] = ['sessions', 'chats', 'clients', 'settings', 'library', 'personas'];
 
@@ -150,6 +152,7 @@ function onLiveEvent(event: string, data: unknown): void {
 }
 
 function main(): void {
+  initTheme(); // first: the CSS and the aurora both read the theme
   initMotion();
   initCaret();
   initGlassLight();
@@ -164,14 +167,27 @@ function main(): void {
   initSettings($('page-settings'));
   initLibrary($('page-library'));
   initPersonas($('page-personas'));
+  initHelp($('help-screen'));
   initGatewayLog();
 
+  $('btnHelp').onclick = () => void openHelp($('btnHelp').getBoundingClientRect());
   $('btnStart').onclick = () => runBot('start');
   $('btnRestart').onclick = () => runBot('restart');
   $('btnStop').onclick = () => runBot('stop');
   for (const b of $('nav').querySelectorAll<HTMLButtonElement>('button')) b.onclick = () => showPage(b.dataset.page as Page);
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-6]$/.test(e.key)) {
+    if (e.key === 'F1') {
+      e.preventDefault();
+      if (isHelpOpen()) void closeHelp();
+      else void openHelp($('btnHelp').getBoundingClientRect());
+      return;
+    }
+    if (e.key === 'Escape' && isHelpOpen() && !document.querySelector('dialog[open]')) {
+      e.preventDefault();
+      void closeHelp();
+      return;
+    }
+    if (!isHelpOpen() && e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-6]$/.test(e.key)) {
       e.preventDefault();
       showPage(PAGES[Number(e.key) - 1]);
     }
@@ -188,6 +204,7 @@ function main(): void {
   document.addEventListener('dragover', (e) => e.preventDefault());
   document.addEventListener('drop', (e) => e.preventDefault());
 
+  on('host', () => syncThemePref(app.host?.theme));
   on('host', renderHeader);
   on('host', renderStatus);
   for (const t of ['sessions', 'overview', 'chats'] as const) {

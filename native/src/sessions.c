@@ -35,7 +35,8 @@ typedef struct {
   char **args;
   size_t nargs;
   char *cwd;
-  bool stripQQ; // drop QQ_* variables from the environment (claude)
+  bool stripQQ;    // drop QQ_* variables from the environment (claude)
+  bool managedAgy; // mark gateway-owned agy so its mcp-stdio bridge never pretends to be an external client
 } SpawnSpec;
 
 typedef struct Session Session;
@@ -471,16 +472,24 @@ static void quote_arg(Buf *b, const char *a) {
 }
 
 // The parent's environment without the variables the CLI must not see.
-static wchar_t *child_env(bool stripQQ) {
+static wchar_t *child_env(bool stripQQ, bool managedAgy) {
   wchar_t *all = GetEnvironmentStringsW();
   size_t cap = 4096, len = 0;
   wchar_t *out = xmalloc(cap * sizeof *out);
   for (wchar_t *p = all; *p; p += wcslen(p) + 1) {
     size_t n = wcslen(p);
-    bool drop = _wcsnicmp(p, L"CLAUDECODE=", 11) == 0 || _wcsnicmp(p, L"CLAUDE_CODE_", 12) == 0 || (stripQQ && _wcsnicmp(p, L"QQ_", 3) == 0);
+    bool drop = _wcsnicmp(p, L"CLAUDECODE=", 11) == 0 || _wcsnicmp(p, L"CLAUDE_CODE_", 12) == 0 ||
+                _wcsnicmp(p, L"QQ_BOT_MANAGED_AGY=", 19) == 0 || (stripQQ && _wcsnicmp(p, L"QQ_", 3) == 0);
     if (drop) continue;
     while (len + n + 2 > cap) out = xrealloc(out, (cap *= 2) * sizeof *out);
     memcpy(out + len, p, (n + 1) * sizeof *out);
+    len += n + 1;
+  }
+  if (managedAgy) {
+    static const wchar_t flag[] = L"QQ_BOT_MANAGED_AGY=1";
+    size_t n = wcslen(flag);
+    while (len + n + 2 > cap) out = xrealloc(out, (cap *= 2) * sizeof *out);
+    memcpy(out + len, flag, (n + 1) * sizeof *out);
     len += n + 1;
   }
   out[len] = 0;
@@ -518,7 +527,7 @@ static bool spawn_process(Session *s, const SpawnSpec *sp, char **err) {
   PROCESS_INFORMATION pi = {0};
   if (ok) {
     HANDLE inherit[] = {inR, outW, errW};
-    wchar_t *command = u8_to_w(cmd.p), *cwd = u8_to_w(sp->cwd), *env = child_env(sp->stripQQ);
+    wchar_t *command = u8_to_w(cmd.p), *cwd = u8_to_w(sp->cwd), *env = child_env(sp->stripQQ, sp->managedAgy);
     ok = SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0) && SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0) &&
          SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0) &&
          start_in_job(job, NULL, command, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env, cwd, inherit, &pi);
@@ -776,6 +785,7 @@ static bool agy_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **
   mkdirs(MEDIA_DIR);
   sp->bin = agy_bin(cfg);
   sp->cwd = ws;
+  sp->managedAgy = true;
   // Gemini draws with Antigravity's built-in generate_image (/画图).
   static const char *const fixed[] = {"--input-format", "stream-json", "--output-format", "stream-json", "--dangerously-skip-permissions"};
   for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) add_arg(sp, fixed[i]);

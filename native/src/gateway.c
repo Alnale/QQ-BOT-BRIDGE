@@ -436,11 +436,6 @@ static void handle_incoming(void *arg) {
   char *trimmed = expand_command_alias(ttrim(render_mentions(in->rawContent, jv_get(in->raw, "mentions"))));
   bool isGroup = str_eq(type, "group");
 
-  // The owner (hard-coded) plus any Gemini-only guests from ALLOWED_USERS.
-  if (!strlist_has(&cfg->allowedUsers, senderId)) {
-    log_info(tfmt("Blocked unauthorized %s sender %s", type, senderId), NULL);
-    goto done;
-  }
   if (isGroup) {
     if (!cfg->allowGroups) {
       log_info(tfmt("Blocked group message (ALLOW_GROUPS=false): group=%s sender=%s", targetId, senderId), NULL);
@@ -450,6 +445,10 @@ static void handle_incoming(void *arg) {
       log_info(tfmt("Blocked unauthorized group %s", targetId), NULL);
       goto done;
     }
+  } else if (!strlist_has(&cfg->allowedUsers, senderId)) {
+    // Private chats are allowlisted: owner (hard-coded) plus guests from ALLOWED_USERS.
+    log_info(tfmt("Blocked unauthorized %s sender %s", type, senderId), NULL);
+    goto done;
   }
   note_incoming_msg(msgId, type, cfg);
 

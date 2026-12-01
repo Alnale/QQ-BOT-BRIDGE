@@ -4,7 +4,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { Harness, OWNER, GUEST, GROUP, MCP_TOKEN, sleep, textOf } from './harness.ts';
+import { spawn } from 'node:child_process';
+import { EXE, Harness, OWNER, GUEST, GROUP, MCP_TOKEN, ROOT, sleep, textOf } from './harness.ts';
 
 const h = new Harness();
 const c2c = h.c2c.bind(h);
@@ -492,4 +493,154 @@ test('console: chats, switching a model, starting a CLI ahead, and the idle poli
   assert.equal(h.readJson('console-settings.json').idleMinutes, 30);
   await consoleFetch('/api/chats/model', { chatKey: `c2c:${OWNER}`, model: 'default' });
   assert.equal(chatModel(), undefined);
+});
+
+test('any member of an allowed group can chat on Claude or Gemini, while owner-only commands and private chats stay restricted', async () => {
+  const STRANGER = 'STRANGER000000000000000000000002';
+  const groupKey = `group:${GROUP}`;
+  const groupReply = (id: string) => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === id);
+
+  // Private chat from an unlisted stranger is still blocked.
+  h.pushEvent('C2C_MESSAGE_CREATE', {
+    id: 'stranger-c2c', content: '私聊测试', attachments: [],
+    author: { user_openid: STRANGER },
+  });
+  await sleep(600);
+  assert.equal(h.state().inbox?.['stranger-c2c'], undefined);
+  assert.equal(h.sentTo(`/v2/users/${STRANGER}`).length, 0);
+
+  // Owner-only command in a group is still refused for non-admins.
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'stranger-g-model', group_openid: GROUP, content: '/model neon', attachments: [],
+    author: { member_openid: STRANGER, member_nickname: '群友乙' },
+  });
+  const refused = await h.waitFor(() => groupReply('stranger-g-model'), 8000, 'stranger command refusal');
+  assert.match(textOf(refused), /仅对机器人管理员开放/);
+
+  // Regular question in an allowed group works on Claude (the default model here).
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'stranger-g-claude', group_openid: GROUP, content: '群友问Claude', attachments: [],
+    author: { member_openid: STRANGER, member_nickname: '群友乙' },
+  });
+  const claudeAns = await h.waitFor(() => groupReply('stranger-g-claude'), 10000, 'stranger claude reply');
+  assert.match(textOf(claudeAns), /Claude 假装回答：群友问Claude/);
+
+  // And when the owner switches the group to Gemini, the stranger gets Gemini replies too.
+  await consoleFetch('/api/chats/model', { chatKey: groupKey, model: 'neon' });
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'stranger-g-gemini', group_openid: GROUP, content: '群友问Gemini', attachments: [],
+    author: { member_openid: STRANGER, member_nickname: '群友乙' },
+  });
+  const geminiAns = await h.waitFor(() => groupReply('stranger-g-gemini'), 15000, 'stranger gemini reply');
+  assert.match(textOf(geminiAns), /假装的回答：群友问Gemini/);
+  assert.equal(callFor('stranger-g-gemini')[0]?.managedAgy, '1');
+
+  await consoleFetch('/api/chats/model', { chatKey: groupKey, model: 'default' });
+});
+
+function runStdioMcp(env: NodeJS.ProcessEnv, reqs: object[]): Promise<any[]> {
+  const child = spawn(EXE, ['mcp-stdio'], { cwd: ROOT, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  return new Promise((resolve, reject) => {
+    let out = '';
+    child.stdout.on('data', (d) => { out += d.toString(); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      try {
+        assert.equal(code, 0);
+        resolve(out.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+      } catch (e) { reject(e); }
+    });
+    child.stdin.end(reqs.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  });
+}
+
+test('resident Gemini sending via mcp-stdio never locks the chat (managed env + active-turn fallback)', async () => {
+  const groupKey = `group:${GROUP}`;
+  await consoleFetch('/api/chats/model', { chatKey: groupKey, model: 'neon' });
+
+  // 1) Primary guard: QQ_BOT_MANAGED_AGY=1 keeps mcp-stdio out of mcp-bridges, hides client takeover
+  // tools, and never triggers auto-takeover when sending a reply.
+  const managedMsgs = await runStdioMcp({ ...h.env, QQ_BOT_MANAGED_AGY: '1' }, [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'antigravity-client' } } },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qq_bot_reply', arguments: { chat_key: groupKey, content: '常驻哈基米回复' } } },
+  ]);
+  const initRes = managedMsgs.find((m) => m.id === 1)?.result;
+  assert.ok(!String(initRes?.instructions || '').includes('interactive Antigravity'));
+  const listedNames = (managedMsgs.find((m) => m.id === 2)?.result?.tools || []).map((t: any) => t.name);
+  assert.ok(!listedNames.includes('qq_claim_chat'));
+  assert.ok(listedNames.includes('qq_bot_reply'));
+  assert.equal(Boolean(managedMsgs.find((m) => m.id === 3)?.result?.isError), false);
+  assert.equal(h.state().chats?.[groupKey]?.modelLock, undefined);
+
+  // 2) Fallback guard: even if an external antigravity-client mcp-stdio sends for a msg_id that has
+  // an active resident Gemini turn, it must NOT lock the chat.
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'gem-slow-lock-test', group_openid: GROUP, content: 'SLOW 等一下', attachments: [],
+    author: { member_openid: OWNER, member_nickname: '群主' },
+  });
+  await h.waitFor(() => callFor('gem-slow-lock-test').length > 0, 10000, 'slow gemini turn active');
+  const fallbackMsgs = await runStdioMcp({ ...h.env, QQ_BOT_MANAGED_AGY: '' }, [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'antigravity-client' } } },
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qq_bot_reply', arguments: { chat_key: groupKey, msg_id: 'gem-slow-lock-test', content: '活动轮次回复' } } },
+  ]);
+  assert.equal(Boolean(fallbackMsgs.find((m) => m.id === 2)?.result?.isError), false);
+  assert.equal(h.state().chats?.[groupKey]?.modelLock, undefined);
+
+  // Stop the slow turn and confirm the next owner message still routes to Gemini cleanly.
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'gem-slow-stop', group_openid: GROUP, content: '/stop', attachments: [],
+    author: { member_openid: OWNER, member_nickname: '群主' },
+  });
+  await h.waitFor(() => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === 'gem-slow-stop'), 8000, 'stop reply');
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'gem-after-send', group_openid: GROUP, content: '下一条能收到吗', attachments: [],
+    author: { member_openid: OWNER, member_nickname: '群主' },
+  });
+  const nextAns = await h.waitFor(() => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === 'gem-after-send'), 15000, 'next gemini reply');
+  assert.match(textOf(nextAns), /假装的回答：下一条能收到吗/);
+
+  await consoleFetch('/api/chats/model', { chatKey: groupKey, model: 'default' });
+});
+
+test('library Hakimi stickers carry no borrowed disclaimer for Gemini, but do for other models', async () => {
+  const prevApi = h.apiResponse;
+  h.apiResponse = (call) => (call.url.endsWith('/files') ? { file_info: 'qq-media', file_uuid: 'file-1' } : prevApi?.(call));
+  try {
+    const groupKey = `group:${GROUP}`;
+    // 1x1 PNG saved into the gateway media library as a Hakimi sticker.
+    const tinyPng = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082',
+      'hex',
+    ).toString('base64');
+    const saved = await mcpTool(clientSid, 'qq_bot_library', {
+      action: 'save',
+      kind: 'image',
+      name: '哈基米表情 01 元气招手（开心：打招呼）',
+      data_base64: tinyPng,
+    });
+    assert.equal(saved.isError, false);
+    const itemId = saved.id;
+    assert.ok(itemId);
+
+    // Gemini (resident managed agy) sends the library sticker: must NOT add borrowed disclaimer.
+    const beforeGem = h.sentTo(`/v2/groups/${GROUP}`).length;
+    const gemRes = await runStdioMcp({ ...h.env, QQ_BOT_MANAGED_AGY: '1' }, [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'antigravity-client' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'qq_bot_library', arguments: { action: 'send', id: itemId, chat_key: groupKey } } },
+    ]);
+    assert.equal(Boolean(gemRes.find((m) => m.id === 2)?.result?.isError), false);
+    const gemSent = h.sentTo(`/v2/groups/${GROUP}`).slice(beforeGem);
+    assert.ok(gemSent.length > 0);
+    assert.ok(!gemSent.some((c) => textOf(c).includes('借哈基米')));
+
+    // Non-Gemini client sends the same library sticker: MUST add borrowed disclaimer.
+    const beforeOther = h.sentTo(`/v2/groups/${GROUP}`).length;
+    const otherRes = await mcpTool(clientSid, 'qq_bot_library', { action: 'send', id: itemId, chat_key: groupKey });
+    assert.equal(otherRes.isError, false);
+    const otherSent = h.sentTo(`/v2/groups/${GROUP}`).slice(beforeOther);
+    assert.ok(otherSent.some((c) => textOf(c).includes('借哈基米的表情')));
+  } finally {
+    h.apiResponse = prevApi;
+  }
 });

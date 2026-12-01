@@ -12,6 +12,7 @@ export interface HostState {
   version: string;
   dataDir: string;
   autostart?: boolean;
+  theme?: string; // the theme preference kept by the host (theme.ts)
 }
 
 export interface ClientInfo {

@@ -27,7 +27,7 @@ if (process.env.QQBOT_TEST_CHILD) {
 const forgottenFile = path.join(dataDir, 'fake-agy-forgotten.json');
 const forgotten = () => (fs.existsSync(forgottenFile) ? JSON.parse(fs.readFileSync(forgottenFile, 'utf8')) : []);
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
-const log = (rec) => fs.appendFileSync(path.join(dataDir, 'fake-agy-calls.jsonl'), `${JSON.stringify({ pid: process.pid, ...rec })}\n`);
+const log = (rec) => fs.appendFileSync(path.join(dataDir, 'fake-agy-calls.jsonl'), `${JSON.stringify({ pid: process.pid, managedAgy: process.env.QQ_BOT_MANAGED_AGY || null, ...rec })}\n`);
 
 // reply-ledger.json under the gateway's cross-process lock (<file>.lock created exclusively).
 function editLedger(ref, fn) {

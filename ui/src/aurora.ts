@@ -16,6 +16,9 @@
 // It runs at 30 fps while calm and 60 while moving, stops while the window is hidden, and draws one
 // still frame under prefers-reduced-motion. Without WebGL the CSS lights (.aurora i) stay instead.
 
+import { isDark, onTheme, theme } from './theme.ts';
+import { createFluid, type Fluid, type FluidLook } from './fluid.ts';
+
 type GL = WebGLRenderingContext | WebGL2RenderingContext;
 
 const VERT = `attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
@@ -116,6 +119,118 @@ void main(){
   gl_FragColor = vec4(col, 1.);
 }`;
 
+// 熔流 (the molten theme): a heavy liquid metal instead of a gas. Slow vortices wind the field into
+// hooks and curls, then it is warped three times by itself, hard, so it tears into marbled bands:
+// near-black between them, a crimson body, hot pink where it is thickest (white-hot at the core),
+// copper veins along the edges of the bands and thin dark seams between them, the way inks marble.
+// A second look a little toward the light gives each band a lit face and a shadowed one, and a tight
+// highlight on the crests, so it reads as dense and glossy rather than as smoke.
+// Colours: uC1 crimson body, uC2 hot pink, uC3 copper, uC4 the rare violet glow (CSS --aurora-*).
+const MOLTEN = `
+precision highp float;
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uKick;
+uniform vec2 uScene;
+uniform float uHue;
+uniform float uLight;
+uniform float uCover;
+uniform vec3 uSwirl;
+uniform sampler2D uWake;
+uniform float uWakeOn;
+uniform vec3 uBase;
+uniform vec4 uC1;
+uniform vec4 uC2;
+uniform vec4 uC3;
+uniform vec4 uC4;
+${NOISE}
+vec3 hue(vec3 c, float a){
+  const vec3 k = vec3(.57735);
+  float ca = cos(a);
+  return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1. - ca);
+}
+vec2 twirl(vec2 p, vec2 c, float a, float r){
+  vec2 d = p - c;
+  float k = a * exp(-dot(d, d) / r);
+  float s = sin(k), co = cos(k);
+  return c + vec2(co * d.x - s * d.y, s * d.x + co * d.y);
+}
+// the liquid: wound by three slow vortices, then torn into bands by warping it with itself
+float melt(vec2 p, float t, out vec2 q, out vec2 r){
+  // five vortices of either hand, small and strong, drifting slowly: they wind the bands into hooks
+  for (int i = 0; i < 5; i++) {
+    float fi = float(i);
+    vec2 c = vec2(sin(t * .053 + fi * 2.39) * 1.5, cos(t * .041 + fi * 1.73) * .85);
+    float turn = (mod(fi, 2.) < .5 ? 3.6 : -3.3) * (.75 + .25 * sin(t * .08 + fi * 1.3));
+    p = twirl(p, c, turn, .14);
+  }
+  q = vec2(fbm(p + vec2(0., t * .1)), fbm(p + vec2(5.2, 1.3) - vec2(t * .08, 0.)));
+  r = vec2(fbm(p + 4. * q + vec2(1.7, 9.2) + t * .06), fbm(p + 4. * q + vec2(8.3, 2.8) - t * .05));
+  return fbm(p + 4.4 * r);
+}
+
+void main(){
+  vec2 uv = gl_FragCoord.xy / uRes;
+  float aspect = uRes.x / uRes.y;
+  vec2 s = (uv - .5) * vec2(aspect, 1.);
+  vec2 wake = texture2D(uWake, uv).xy * uWakeOn;
+  s = twirl(s - wake, uSwirl.xy, uSwirl.z, .33);
+  float t = uTime * .8;
+  vec2 L = vec2(cos(uLight), sin(uLight));
+
+  vec2 p = s * vec2(1.45, 1.6) + uScene * .7;
+  vec2 q, r, ql, rl;
+  float d = melt(p, t, q, r);
+  float dl = melt(p + L * .025, t, ql, rl);
+  float slope = (d - dl) * 14.;            // > 0 where the band faces the light
+  float lit = clamp(.5 + slope, 0., 1.);
+
+  // fine streaks that run along the flow, like ink drawn through the liquid
+  float streak = .5 + .5 * sin(d * 38. + r.x * 6. + q.y * 3.);
+  // the bands have crisp edges, as a dense liquid does against another
+  float body = smoothstep(.44, .5, d);     // the crimson
+  float tube = smoothstep(.36, .5, r.y);   // where the pink runs
+  float hot = smoothstep(.55, .6, d) * tube;   // the pink tubes
+
+  vec3 col = uBase;
+  // where the liquid thins it is almost black, with a dull crimson haze so it never goes flat
+  col = mix(col, uC1.rgb * .28, smoothstep(.27, .45, d) * .85);
+  col = mix(col, uC1.rgb * (.55 + .5 * streak), body);
+  // the pink is shaded within itself: deeper near its edge, brighter toward the thick middle
+  col = mix(col, uC2.rgb * (.66 + .16 * streak + .3 * smoothstep(.58, .8, d)), hot * uC2.a);
+  // white-hot cores in the thickest tubes
+  col = mix(col, mix(uC2.rgb, vec3(1., .86, .93), .6), smoothstep(.72, .88, d) * tube);
+  // each pink tube is outlined by a bright rim where it meets the crimson
+  float rim = exp(-pow((d - .575) / .012, 2.)) * tube;
+  col = mix(col, mix(uC2.rgb, vec3(1., .8, .9), .45), rim * .8);
+  // copper: a vein along the edge of the crimson, and loose threads drifting in the dark
+  float vein = exp(-pow((d - .44) / .02, 2.)) * smoothstep(.42, .66, q.x);
+  float thread = smoothstep(.82, 1., sin(d * 26. + q.y * 5.)) * (1. - body) * smoothstep(.28, .4, d) * smoothstep(.4, .64, q.x);
+  col = mix(col, uC3.rgb, max(vein, thread) * uC3.a);
+  // a thin black seam where each band ends
+  float seam = exp(-pow((d - .41) / .014, 2.));
+  col = mix(col, uBase, seam * .75);
+  // now and then a violet glow deep in the liquid
+  float glow = smoothstep(.62, .9, fbm(s * .7 + vec2(t * .021, -t * .017) + 7.3));
+  col += uC4.rgb * glow * body * .5 * uC4.a;
+
+  // a heavy metal: the bands are shaded, softly, by which way they face, and only the pink tubes
+  // carry a gloss on their crests
+  col = uBase + (col - uBase) * mix(.72, 1.2, lit);
+  float spec = pow(clamp(slope * .7 + .1, 0., 1.), 4.) * hot;
+  col += mix(vec3(1., .84, .92), uC2.rgb, .35) * spec * .45;
+  col += uC2.rgb * min(length(wake) * 1.5, .3) * body * .35;
+
+  col = hue(col - uBase, uHue * .35) + uBase;
+  col = mix(uBase, col, uCover);
+  col *= 1. + uKick * .2;
+  // heavier at the edges, so the light pools in the middle of the window
+  float vig = smoothstep(1.3, .25, length((uv - .5) * vec2(aspect * .78, 1.)));
+  col = mix(uBase, col, .62 + .38 * vig);
+  col += (hash(gl_FragCoord.xy + fract(t * 7.)) - .5) / 170.;
+  gl_FragColor = vec4(col, 1.);
+}`;
+
 // The wake: rg is how far the gas at each point has been pushed (in the same units as the field).
 const WAKE = `
 precision highp float;
@@ -155,12 +270,21 @@ const SCENES: Record<string, Scene> = {
   settings: [2.85, 0.45, 0.5, 2.25, 0.9],
   library: [3.8, 0.15, -0.55, 1.55, 1],
   personas: [4.75, -0.35, 0.7, 0.75, 0.95],
+  help: [-1.15, 0.42, -0.45, 2.05, 1.0],
 };
 const SPRING = 2.3; // rad/s; critically damped, so every change glides in and settles without overshoot
+let spring = SPRING; // the rate of the current move (the help page asks for a quicker one)
 
 let gl: GL | null = null;
 let canvas: HTMLCanvasElement | null = null;
-let fieldProg: WebGLProgram | null = null;
+let fieldProg: WebGLProgram | null = null; // the program drawing now: the gas, or the molten metal
+// 熔流 draws a real fluid (fluid.ts) when the GPU can; the procedural MOLTEN field is its fallback
+let fluid: Fluid | null = null;
+let fluidLook: FluidLook | null = null;
+let fluidBurst = -1; // the page change whose vortex the fluid has already been given
+let vertShader: WebGLShader | null = null;
+const fieldProgs: Partial<Record<'gas' | 'molten', WebGLProgram>> = {};
+const FIELD_UNIFORMS = ['uRes', 'uTime', 'uKick', 'uScene', 'uHue', 'uLight', 'uCover', 'uSwirl', 'uWake', 'uWakeOn', 'uBase', 'uC1', 'uC2', 'uC3', 'uC4', 'uDark'];
 let wakeProg: WebGLProgram | null = null;
 let loc: Record<string, WebGLUniformLocation | null> = {};
 let wloc: Record<string, WebGLUniformLocation | null> = {};
@@ -180,6 +304,9 @@ let wakeRead = 0;
 let wakeEnergy = 0;
 let blank: WebGLTexture | null = null;
 
+// a 2D canvas that gets a copy of every frame (the help page's drop shows the gas through it)
+let mirror: CanvasRenderingContext2D | null = null;
+
 // the pointer, in field units, and how fast it is moving
 let ptr: [number, number] = [0, 0];
 let ptrVel: [number, number] = [0, 0];
@@ -192,7 +319,8 @@ let burstCentre: [number, number] = [0, 0.3];
 const BURST_T = 0.24; // seconds to the strongest turn
 
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+const dark = () => isDark();
+const molten = () => theme() === 'molten';
 
 function color(name: string): Vec4 {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -226,6 +354,11 @@ function palette(): void {
     gl.uniform4f(loc[u], c[0], c[1], c[2], Math.min(1, c[3] * lift));
   }
   gl.uniform1f(loc.uDark, dark() ? 1 : 0);
+  const c = (v: string): [number, number, number, number] => {
+    const x = color(v);
+    return [x[0], x[1], x[2], Math.min(1, x[3])];
+  };
+  fluidLook = { base: [base[0], base[1], base[2]], c1: c('--aurora-1'), c2: c('--aurora-2'), c3: c('--aurora-3'), c4: c('--aurora-4'), light: pos[3], kick: 0 };
 }
 
 function halfFloatTarget(w: number, h: number): { tex: WebGLTexture; fb: WebGLFramebuffer } | null {
@@ -281,13 +414,17 @@ function sizeWake(w: number, h: number): void {
 
 function size(): void {
   if (!canvas || !gl) return;
-  const w = Math.max(64, Math.ceil(innerWidth / 4));
-  const h = Math.max(64, Math.ceil(innerHeight / 4));
+  // the soft gas needs few pixels; the fluid's threads are fine, so it is drawn at the window's own
+  // resolution (capped, for very dense screens); the procedural molten field sits in between
+  const scale = fluid ? Math.min(devicePixelRatio || 1, 1.25) : molten() ? 0.5 : 0.25;
+  const w = Math.max(64, Math.round(innerWidth * scale));
+  const h = Math.max(64, Math.round(innerHeight * scale));
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
   }
-  sizeWake(w, h);
+  if (fluid) fluid.resize(w, h);
+  else sizeWake(w, h);
   gl.useProgram(fieldProg);
   gl.uniform2f(loc.uRes, w, h);
 }
@@ -303,8 +440,31 @@ function burstNow(): number {
   return x * Math.exp(1 - x);
 }
 
+// One frame of the fluid: the pointer and a fresh page change push it, it moves on, it is drawn.
+function drawFluid(dt: number): void {
+  if (!gl || !canvas || !fluid || !fluidLook) return;
+  const aspect = canvas.width / canvas.height;
+  if (dt > 0) {
+    if (burstAt >= 0 && burstAt !== fluidBurst) {
+      fluidBurst = burstAt;
+      fluid.spin(burstCentre[0] / aspect + 0.5, burstCentre[1] + 0.5, burstDir);
+    }
+    const speed = Math.hypot(ptrVel[0], ptrVel[1]);
+    if (speed > 0.02) fluid.push(ptr[0] / aspect + 0.5, ptr[1] + 0.5, ptrVel[0] / aspect, ptrVel[1]);
+    fluid.step(dt);
+  }
+  fluidLook.light = pos[3];
+  fluidLook.kick = kick;
+  fluid.render(canvas.width, canvas.height, fluidLook);
+}
+
 function draw(dt = 0): void {
   if (!gl || !canvas) return;
+  if (fluid) {
+    drawFluid(dt);
+    copyMirror();
+    return;
+  }
   const burst = burstNow();
   const live = wake.length === 2;
   if (live && dt > 0) {
@@ -341,6 +501,18 @@ function draw(dt = 0): void {
   gl.uniform1f(loc.uLight, pos[3]);
   gl.uniform1f(loc.uCover, pos[4]);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  copyMirror();
+}
+
+// copied in the same task as the draw, so the drawing buffer is still there to read
+function copyMirror(): void {
+  if (!mirror || !canvas) return;
+  const m = mirror.canvas;
+  if (m.width !== canvas.width || m.height !== canvas.height) {
+    m.width = canvas.width;
+    m.height = canvas.height;
+  }
+  mirror.drawImage(canvas, 0, 0);
 }
 
 function tick(now: number): void {
@@ -357,13 +529,14 @@ function tick(now: number): void {
   const ptrSpeed = Math.hypot(ptrVel[0], ptrVel[1]);
   let travel = 0;
   for (let i = 0; i < 5; i++) travel += Math.abs(target[i] - pos[i]) + Math.abs(vel[i]) * 0.2;
-  const moving = kick > 0.01 || travel > 0.002 || burstAt >= 0 || ptrSpeed > 0.02 || wakeEnergy > 0.003;
+  // the fluid never rests: it is always stepped at the full frame rate
+  const moving = !!fluid || kick > 0.01 || travel > 0.002 || burstAt >= 0 || ptrSpeed > 0.02 || wakeEnergy > 0.003;
   // calm: every other frame is enough for a slow flow
   if (!moving && ++frame % 2) return;
   const step = moving ? dt : dt * 2;
   // critically damped springs: velocity carries over when the target changes mid-way
   for (let i = 0; i < 5; i++) {
-    vel[i] += (SPRING * SPRING * (target[i] - pos[i]) - 2 * SPRING * vel[i]) * step;
+    vel[i] += (spring * spring * (target[i] - pos[i]) - 2 * spring * vel[i]) * step;
     pos[i] += vel[i] * step;
   }
   // the flow quickens while the page changes and while the gas travels
@@ -422,6 +595,31 @@ function program(gl: GL, vert: WebGLShader, src: string): WebGLProgram {
   return prog;
 }
 
+// Picks the field program for the theme (the molten one is compiled the first time it is needed; if
+// it cannot be, the gas stays) and looks up its uniforms.
+function useField(): void {
+  if (!gl || !vertShader) return;
+  const want = molten() ? 'molten' : 'gas';
+  // the real fluid first; its textures are freed again when the theme leaves 熔流
+  if (want === 'molten' && !fluid) fluid = createFluid(gl);
+  if (want !== 'molten' && fluid) {
+    fluid.dispose();
+    fluid = null;
+  }
+  if (want === 'molten' && !fluid && !fieldProgs.molten) {
+    try {
+      fieldProgs.molten = program(gl, vertShader, MOLTEN);
+    } catch (e) {
+      console.warn('aurora: no molten field', e);
+    }
+  }
+  const prog = fieldProgs[want] ?? fieldProgs.gas!;
+  if (prog === fieldProg) return;
+  fieldProg = prog;
+  loc = {};
+  for (const u of FIELD_UNIFORMS) loc[u] = gl.getUniformLocation(prog, u);
+}
+
 export function initAurora(host: HTMLElement): boolean {
   canvas = document.createElement('canvas');
   canvas.setAttribute('aria-hidden', 'true');
@@ -433,7 +631,9 @@ export function initAurora(host: HTMLElement): boolean {
     gl.shaderSource(vert, VERT);
     gl.compileShader(vert);
     if (!gl.getShaderParameter(vert, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(vert) ?? 'vertex');
-    fieldProg = program(gl, vert, FRAG);
+    vertShader = vert;
+    fieldProgs.gas = program(gl, vert, FRAG);
+    useField();
     try {
       wakeProg = program(gl, vert, `${WAKE}`);
     } catch (e) {
@@ -445,9 +645,6 @@ export function initAurora(host: HTMLElement): boolean {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    loc = {};
-    for (const u of ['uRes', 'uTime', 'uKick', 'uScene', 'uHue', 'uLight', 'uCover', 'uSwirl', 'uWake', 'uWakeOn', 'uBase', 'uC1', 'uC2', 'uC3', 'uC4', 'uDark'])
-      loc[u] = gl.getUniformLocation(fieldProg, u);
     wloc = {};
     if (wakeProg) for (const u of ['uPrev', 'uRes', 'uDt', 'uPtr', 'uBurst']) wloc[u] = gl.getUniformLocation(wakeProg, u);
     // what the field samples when there is no wake: one still texel
@@ -470,9 +667,14 @@ export function initAurora(host: HTMLElement): boolean {
   });
   addEventListener('pointermove', onPointer, { passive: true });
   document.documentElement.addEventListener('pointerleave', () => (ptrVel = [0, 0]));
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  // a change of theme swaps the field's program and colours, and draws at once, so the window's
+  // cross-fade (theme.ts) already has the new light in its snapshot
+  onTheme(() => {
+    if (!gl) return;
+    useField();
     palette();
-    if (!running) draw();
+    size();
+    draw();
   });
   matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => (still() ? stop() : start()));
   document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
@@ -485,9 +687,10 @@ export function initAurora(host: HTMLElement): boolean {
   return true;
 }
 
-// The page the gas should settle on.
-export function auroraPage(page: string): void {
+// The page the gas should settle on; rate (rad/s) makes this one move quicker or slower than usual.
+export function auroraPage(page: string, rate = SPRING): void {
   target = [...(SCENES[page] ?? SCENES.sessions)];
+  spring = rate;
   if (still() && gl) {
     for (let i = 0; i < 5; i++) {
       pos[i] = target[i];
@@ -509,5 +712,20 @@ export function auroraKick(d: number, from?: DOMRect): boolean {
   burstCentre = [at[0], at[1] - 0.08];
   burstAt = performance.now();
   start();
+  return true;
+}
+
+// Copies every frame of the gas into the given canvas, from now until called with null, so another
+// layer can show exactly the same light. It is drawn once at once so the copy never starts empty.
+// Returns false when there is no live field to copy.
+export function auroraMirror(into: HTMLCanvasElement | null): boolean {
+  if (!into) {
+    mirror = null;
+    return true;
+  }
+  if (!gl || !canvas) return false;
+  mirror = into.getContext('2d', { alpha: false });
+  if (!mirror) return false;
+  draw();
   return true;
 }

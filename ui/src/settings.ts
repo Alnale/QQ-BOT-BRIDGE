@@ -3,6 +3,34 @@ import { api, inHost, post } from './bridge.ts';
 import { app, on, refreshOverview } from './app.ts';
 import { confirmDialog, h } from './util.ts';
 import { reduced, SPRING_SOFT } from './motion.ts';
+import { setThemePref, themePref, THEME_PREFS, type ThemePref } from './theme.ts';
+
+// 外观: the four themes as tiles, each with a little picture of itself.
+const THEME_TEXT: Record<ThemePref, [string, string]> = {
+  system: ['跟随系统', '随 Windows 的浅色或深色'],
+  light: ['浅色', '液态玻璃，紫色极光'],
+  dark: ['深色', '暗色玻璃，紫色极光'],
+  molten: ['熔流', '黑曜玻璃，熔融的赤红金属'],
+};
+const themeTiles = THEME_PREFS.map((pref) =>
+  h(
+    'button',
+    { class: 'theme-pick', type: 'button', role: 'radio', 'data-pick': pref, onclick: () => pickTheme(pref) },
+    h('span', { class: 'theme-swatch', 'data-swatch': pref, 'aria-hidden': 'true' }, h('i'), h('i')),
+    h('span', { class: 'theme-name' }, THEME_TEXT[pref][0]),
+    h('span', { class: 'theme-note' }, THEME_TEXT[pref][1]),
+  ),
+);
+
+function pickTheme(pref: ThemePref): void {
+  setThemePref(pref, (p) => post({ kind: 'theme', theme: p }));
+  showThemePick();
+}
+
+function showThemePick(): void {
+  const now = themePref();
+  for (const tile of themeTiles) tile.setAttribute('aria-checked', String(tile.dataset.pick === now));
+}
 
 const idle = h('input', { type: 'number', min: 1, max: 1440, step: 1 });
 const max = h('input', { type: 'number', min: 1, max: 32, step: 1 });
@@ -99,6 +127,14 @@ export function initSettings(root: HTMLElement): void {
           ),
           dataPath,
         ),
+        // last in the page so the sheets above keep their order; the grid shows it first
+        h(
+          'section',
+          { class: 'look' },
+          h('h2', null, '外观'),
+          h('div', { class: 'theme-picks', role: 'radiogroup', 'aria-label': '主题' }, ...themeTiles),
+          h('p', { class: 'note foot' }, '主题只改变这台电脑上的窗口外观，会话上下文窗口也跟着变。'),
+        ),
       ),
     ),
   );
@@ -112,9 +148,11 @@ export function initSettings(root: HTMLElement): void {
     if (app.page === 'settings' && inHost) void updateAction();
   });
   on('host', () => {
+    showThemePick();
     autostart.checked = !!app.host?.autostart;
     dataPath.textContent = app.host?.dataDir ? `数据文件夹：${app.host.dataDir}` : '';
   });
+  showThemePick();
   fill();
   void loadCredentials();
 }

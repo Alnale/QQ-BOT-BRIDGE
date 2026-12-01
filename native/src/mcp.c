@@ -297,6 +297,7 @@ Jv *client_summary(void) {
 typedef struct Session {
   char *name;
   bool fixedName;
+  bool managed; // gateway-owned resident agy CLI stdio bridge (not an interactive user client)
   Jv *seenChats; // object used as a set
   int refs;
   uint64_t lastUse;
@@ -334,6 +335,7 @@ static Jv *call_client_tool(const char *name, const Jv *args, RpcCtx *ctx);
 // A stdio bridge (agy's plugin, or any other third-party connected over stdin/stdout) reads the QQ
 // inbox instead of long-polling. The same client reaching the HTTP endpoint keeps qq_wait_messages.
 static bool is_interactive_bridge(const RpcCtx *ctx) {
+  if (ctx->session->managed) return false;
   if (!ctx->hub) return true;
   return str_eq(ctx->session->name, config_load()->agyMcpClient) || mcp_bridge_online(ctx->session->name);
 }
@@ -369,23 +371,27 @@ static Jv *rpc_handle(const Jv *msg, RpcCtx *ctx) {
     if (is_interactive_bridge(ctx)) {
       jv_sets(r, "instructions", "QQ inbox for an interactive Antigravity session or any stdio MCP bridge. On the user's request, use qq_bot_list_chats and qq_bot_get_message to inspect the selected QQ message. Send a reply with its chat_key and msg_id only when the user asks. A chat is yours when effectiveModel is client:<your name> or takenOverBy is your name; baseModel is only what it would use without you, so ignore it and reply normally. To take over a chat temporarily, call qq_claim_chat with its chat_key and, optionally, the model name you are using; incoming messages then wait in the inbox, and qq_release_chat hands the chat back. Sending through qq_bot_reply / qq_bot_send_media / qq_bot_send_card also takes the chat over automatically, so pass model to label it. For a new topic in a private chat, omit msg_id (and optionally set is_wakeup: true) to send an active message instead of a passive reply. Media library tools are available for user-directed tasks.");
     } else if (ctx->hub) jv_sets(r, "instructions", tools_instructions());
-    Jv *card = persona_active(client_persona_target(ctx->session, config_load()));
-    const char *persona = jv_gets(card, "text", "");
-    if (*persona) {
-      const char *instructions = jv_gets(r, "instructions", "");
-      jv_sets(r, "instructions", tfmt("%s\n\nPersona for this client's QQ replies:\n%s", instructions, persona));
+    if (!ctx->session->managed) {
+      Jv *card = persona_active(client_persona_target(ctx->session, config_load()));
+      const char *persona = jv_gets(card, "text", "");
+      if (*persona) {
+        const char *instructions = jv_gets(r, "instructions", "");
+        jv_sets(r, "instructions", tfmt("%s\n\nPersona for this client's QQ replies:\n%s", instructions, persona));
+      }
+      jv_free(card);
     }
-    jv_free(card);
     return rpc_reply(id, r);
   }
   if (str_eq(method, "ping")) return rpc_reply(id, jv_obj());
   if (str_eq(method, "tools/list")) {
     Jv *all = jv_arr(), *r = jv_obj();
-    bool interactive = is_interactive_bridge(ctx);
-    for (size_t i = 0; i < jv_len(tools_client()); i++) {
-      Jv *tool = tools_client()->items[i];
-      if (interactive && str_eq(jv_gets(tool, "name", ""), "qq_wait_messages")) continue;
-      jv_push(all, jv_clone(tool));
+    if (!ctx->session->managed) {
+      bool interactive = is_interactive_bridge(ctx);
+      for (size_t i = 0; i < jv_len(tools_client()); i++) {
+        Jv *tool = tools_client()->items[i];
+        if (interactive && str_eq(jv_gets(tool, "name", ""), "qq_wait_messages")) continue;
+        jv_push(all, jv_clone(tool));
+      }
     }
     for (size_t i = 0; i < jv_len(tools_gemini()); i++) jv_push(all, jv_clone(tools_gemini()->items[i]));
     jv_set(r, "tools", all);
@@ -397,11 +403,13 @@ static Jv *rpc_handle(const Jv *msg, RpcCtx *ctx) {
     Jv *empty = jv_truthy(args) ? NULL : jv_obj();
     if (empty) args = empty;
     Jv *res = NULL;
-    if (!ctx->hub && str_eq(name, "qq_wait_messages"))
-      res = tool_error(name, "This bridge reads the QQ inbox: use qq_bot_list_chats and qq_bot_get_message instead of qq_wait_messages.");
-    else
-      res = call_client_tool(name, args, ctx);
-    // The shared QQ tools speak as this client, e.g. replies are recorded as from "cursor".
+    if (!ctx->session->managed) {
+      if (!ctx->hub && str_eq(name, "qq_wait_messages"))
+        res = tool_error(name, "This bridge reads the QQ inbox: use qq_bot_list_chats and qq_bot_get_message instead of qq_wait_messages.");
+      else
+        res = call_client_tool(name, args, ctx);
+    }
+    // The shared QQ tools speak as this client, e.g. replies are recorded as from "cursor" (or "哈基米" for resident Gemini).
     const char *persona = ctx->session->name;
     if (!res) res = handle_tool_call(name, args, persona);
     jv_free(empty);
@@ -867,16 +875,25 @@ bool mcp_http(HttpIn *req) {
 // mcp-stdio: Gemini's QQ tools, one JSON-RPC message per line
 // ---------------------------------------------------------------------------------------------
 
+static bool is_managed_agy_env(void) {
+  wchar_t buf[32];
+  DWORD n = GetEnvironmentVariableW(L"QQ_BOT_MANAGED_AGY", buf, 32);
+  if (!n || n >= 32) return false;
+  return _wcsicmp(buf, L"1") == 0 || _wcsicmp(buf, L"true") == 0 || _wcsicmp(buf, L"yes") == 0 || _wcsicmp(buf, L"on") == 0;
+}
+
 int mcp_stdio_main(void) {
   rt_lock();
   log_echo = false; // stdout carries the protocol
   _setmode(_fileno(stdout), _O_BINARY);
   const Config *cfg = config_load();
+  bool managed = is_managed_agy_env();
   char *bridgeName = xstrdup(cfg->agyMcpClient && *cfg->agyMcpClient ? cfg->agyMcpClient : "agy");
   char *bridgeStartedAt = xstrdup(iso_time(now_ms()));
-  bridge_write(bridgeName, bridgeStartedAt);
+  if (!managed) bridge_write(bridgeName, bridgeStartedAt);
   HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
-  Session *session = session_new(cfg->agyMcpClient && *cfg->agyMcpClient ? bridgeName : NULL, NULL);
+  Session *session = session_new(managed ? "哈基米" : (cfg->agyMcpClient && *cfg->agyMcpClient ? bridgeName : NULL), NULL);
+  session->managed = managed;
   Buf line = {0};
   char chunk[65536];
   for (;;) {
@@ -911,7 +928,7 @@ int mcp_stdio_main(void) {
       }
       jv_free(ctx.undelivered);
       jv_free(msg);
-      bridge_write(session->name, bridgeStartedAt);
+      if (!managed) bridge_write(session->name, bridgeStartedAt);
     }
     memmove(line.p, line.p + start, line.len - start);
     line.len -= start;
@@ -920,7 +937,7 @@ int mcp_stdio_main(void) {
     tmp_reset();
   }
   buf_free(&line);
-  bridge_remove();
+  if (!managed) bridge_remove();
   free(bridgeName);
   free(bridgeStartedAt);
   session_unref(session);

@@ -353,6 +353,51 @@ bool host_set_autostart(bool on) {
   return true;
 }
 
+// ---- the window's theme ----
+// The UI theme chosen in 设置 (data\ui.json): "system" follows Windows, or "light", "dark" and
+// "molten" (熔流, the dark crimson liquid-metal theme). The page gets it in its <html> tag before it
+// paints and in every host state; the native frame and the WebView's backdrop follow it too.
+static char g_themePref[16] = "system";
+
+static bool theme_valid(const char *t) {
+  return str_eq(t, "system") || str_eq(t, "light") || str_eq(t, "dark") || str_eq(t, "molten");
+}
+
+static void theme_load(void) {
+  char *f = data_path("ui.json");
+  Jv *ui = json_read_file(f);
+  free(f);
+  const char *t = jv_gets(ui, "theme", "system");
+  if (theme_valid(t)) snprintf(g_themePref, sizeof g_themePref, "%s", t);
+  jv_free(ui);
+}
+
+static void theme_save(void) {
+  char *f = data_path("ui.json");
+  Jv *ui = json_read_file(f);
+  if (!ui) ui = jv_obj();
+  jv_sets(ui, "theme", g_themePref);
+  json_write_atomic(f, ui);
+  jv_free(ui);
+  free(f);
+}
+
+// The page HTML with the chosen theme in its <html> tag, so the first paint is already themed.
+static wchar_t *themed_html(const char *html) {
+  const char *at = strstr(html, "<html");
+  if (!at) return u8_to_w(html);
+  size_t head = (size_t)(at - html) + 5, n = strlen(html);
+  char attr[48];
+  int a = snprintf(attr, sizeof attr, " data-theme-pref=\"%s\"", g_themePref);
+  char *out = xmalloc(n + (size_t)a + 1);
+  memcpy(out, html, head);
+  memcpy(out + head, attr, (size_t)a);
+  memcpy(out + head + a, html + head, n - head + 1);
+  wchar_t *w = u8_to_w(out);
+  free(out);
+  return w;
+}
+
 static bool dark_mode(void) {
   DWORD v = 1, size = sizeof v;
   RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &v,
@@ -361,12 +406,15 @@ static bool dark_mode(void) {
 }
 
 static void apply_theme(void) {
-  BOOL dark = dark_mode();
+  bool molten = str_eq(g_themePref, "molten");
+  BOOL dark = str_eq(g_themePref, "system") ? dark_mode() : !str_eq(g_themePref, "light");
   DwmSetWindowAttribute(g_main, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof dark);
   if (g_controller) {
     ICoreWebView2Controller2 *c2 = NULL;
     if (SUCCEEDED(ICoreWebView2Controller_QueryInterface(g_controller, &IID_ICoreWebView2Controller2, (void **)&c2)) && c2) {
-      COREWEBVIEW2_COLOR bg = dark ? (COREWEBVIEW2_COLOR){255, 0x1b, 0x1c, 0x1f} : (COREWEBVIEW2_COLOR){255, 0xf6, 0xf7, 0xf9};
+      COREWEBVIEW2_COLOR bg = molten ? (COREWEBVIEW2_COLOR){255, 0x06, 0x01, 0x04}
+                              : dark ? (COREWEBVIEW2_COLOR){255, 0x1b, 0x1c, 0x1f}
+                                     : (COREWEBVIEW2_COLOR){255, 0xf6, 0xf7, 0xf9};
       ICoreWebView2Controller2_put_DefaultBackgroundColor(c2, bg);
       ICoreWebView2Controller2_Release(c2);
     }
@@ -386,6 +434,7 @@ static void send_host_state(void) {
   Jv *o = jv_parse(g_stateJson);
   if (!o) return;
   jv_setb(o, "autostart", host_autostart_on());
+  jv_sets(o, "theme", g_themePref);
   char *s = jv_stringify(o, 0);
   page_post(s);
   free(s);
@@ -657,6 +706,14 @@ static void on_page_message(const char *json) {
   } else if (str_eq(kind, "autostart")) {
     host_set_autostart(jv_getb(msg, "on"));
     send_host_state();
+  } else if (str_eq(kind, "theme")) {
+    const char *t = jv_gets(msg, "theme", "");
+    if (theme_valid(t) && !str_eq(t, g_themePref)) {
+      snprintf(g_themePref, sizeof g_themePref, "%s", t);
+      theme_save();
+      apply_theme();
+    }
+    send_host_state();
   } else if (str_eq(kind, "open-context")) {
     open_context(msg);
   } else if (str_eq(kind, "open")) {
@@ -852,7 +909,7 @@ static HRESULT STDMETHODCALLTYPE on_context_controller(ICoreWebView2CreateCoreWe
   ICoreWebView2_add_WebMessageReceived(g_contextWebview, &contextMessageHandler, &tok);
   resize_context();
   ICoreWebView2Controller_put_IsVisible(controller, TRUE);
-  wchar_t *html = u8_to_w(HISTORY_HTML);
+  wchar_t *html = themed_html(HISTORY_HTML);
   ICoreWebView2_NavigateToString(g_contextWebview, html);
   free(html);
   return S_OK;
@@ -877,7 +934,7 @@ static HRESULT STDMETHODCALLTYPE on_controller(ICoreWebView2CreateCoreWebView2Co
   apply_theme();
   resize_webview();
   ICoreWebView2Controller_put_IsVisible(controller, IsWindowVisible(g_main));
-  wchar_t *html = u8_to_w(UI_HTML);
+  wchar_t *html = themed_html(UI_HTML);
   ICoreWebView2_NavigateToString(g_webview, html);
   free(html);
   return S_OK;
@@ -904,8 +961,26 @@ static void open_context(const Jv *request) {
     return;
   }
   if (!g_contextWindow) {
+    UINT d = g_main ? GetDpiForWindow(g_main) : GetDpiForSystem();
+    if (!d) d = 96;
+    // At least 3x the previous 840x620 area, DPI-scaled and clamped to the monitor's work area.
+    int w = MulDiv(1620, (int)d, 96), h = MulDiv(1060, (int)d, 96);
+    int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
+    HMONITOR mon = MonitorFromWindow(g_main ? g_main : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {.cbSize = sizeof mi};
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+      int workW = mi.rcWork.right - mi.rcWork.left;
+      int workH = mi.rcWork.bottom - mi.rcWork.top;
+      int maxW = workW * 92 / 100, maxH = workH * 92 / 100;
+      if (w > maxW) w = maxW;
+      if (h > maxH) h = maxH;
+      if (w < 960 && maxW >= 960) w = 960;
+      if (h < 700 && maxH >= 700) h = 700;
+      x = mi.rcWork.left + (workW - w) / 2;
+      y = mi.rcWork.top + (workH - h) / 2;
+    }
     g_contextWindow = CreateWindowExW(0, CONTEXT_CLASS, L"会话上下文 - QQ Bot", WS_OVERLAPPEDWINDOW,
-                                      CW_USEDEFAULT, CW_USEDEFAULT, 840, 620, NULL, NULL, g_inst, NULL);
+                                      x, y, w, h, NULL, NULL, g_inst, NULL);
     if (!g_contextWindow) return;
   }
   jv_free(g_contextTarget);
@@ -1125,6 +1200,7 @@ int host_main(bool autostart) {
   wchar_t *prop = data_property();
   if (prop) SetPropW(g_main, prop, (HANDLE)1);
   free(prop);
+  theme_load();
   apply_theme();
   g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
