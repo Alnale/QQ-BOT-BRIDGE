@@ -2,6 +2,7 @@
 import { api, inHost, post } from './bridge.ts';
 import { app, on, refreshOverview } from './app.ts';
 import { confirmDialog, h } from './util.ts';
+import { reduced, SPRING_SOFT } from './motion.ts';
 
 const idle = h('input', { type: 'number', min: 1, max: 1440, step: 1 });
 const max = h('input', { type: 'number', min: 1, max: 32, step: 1 });
@@ -10,6 +11,8 @@ const saveMsg = h('span', { class: 'msg' });
 const autostart = h('input', { type: 'checkbox', onchange: () => post({ kind: 'autostart', on: autostart.checked }) });
 const dataPath = h('div', { class: 'path' });
 let edited = false; // the fields hold what someone typed and has not saved yet
+const idleStep = stepper(idle, '分钟');
+const maxStep = stepper(max, '个');
 
 type UpdateState = { version: string; state: string; automatic: boolean; pendingVersion?: string; error?: string };
 const updateText = h('span', { class: 'msg', role: 'status' });
@@ -58,8 +61,8 @@ export function initSettings(root: HTMLElement): void {
           'section',
           null,
           h('h2', null, '常驻进程'),
-          h('div', { class: 'field' }, h('label', null, '空闲多少分钟后关闭常驻进程'), idle, h('span', { class: 'unit' }, '分钟')),
-          h('div', { class: 'field' }, h('label', null, '最多同时常驻几个进程'), max, h('span', { class: 'unit' }, '个')),
+          h('div', { class: 'field' }, h('label', null, '空闲多少分钟后关闭常驻进程'), idleStep.el),
+          h('div', { class: 'field' }, h('label', null, '最多同时常驻几个进程'), maxStep.el),
           h('div', { class: 'row-buttons' }, btnSave, saveMsg),
           h(
             'p',
@@ -205,6 +208,8 @@ function fill(): void {
   if (!s || edited) return;
   idle.value = String(s.idleMinutes);
   max.value = String(s.maxResident);
+  idleStep.sync();
+  maxStep.sync();
 }
 
 async function saveSettings(): Promise<void> {
@@ -215,6 +220,8 @@ async function saveSettings(): Promise<void> {
     edited = false;
     idle.value = String(r.body.idleMinutes);
     max.value = String(r.body.maxResident);
+    idleStep.sync();
+    maxStep.sync();
     saveMsg.textContent = '已保存，立即生效。';
     saveMsg.className = 'msg ok';
   } else {
@@ -226,4 +233,62 @@ async function saveSettings(): Promise<void> {
 
 async function exitApp(): Promise<void> {
   if (await confirmDialog('退出后机器人不再回复 QQ 消息，常驻的 CLI 进程也会一起关闭。确定退出吗？', '退出')) post({ kind: 'exit' });
+}
+
+// A number in a glass capsule between − and +. Holding a button keeps stepping, faster the longer it is
+// held (and in bigger strides on a wide range); each step rolls the number the way it went. The
+// field stays a plain number input, so typing and the arrow keys work as before.
+function stepper(input: HTMLInputElement, unit: string): { el: HTMLElement; sync: () => void } {
+  const min = Number(input.min);
+  const lim = Number(input.max);
+  const wide = lim - min > 100;
+  const minus = h('button', { type: 'button', class: 'step minus', 'aria-label': '减少', tabindex: -1 });
+  const plus = h('button', { type: 'button', class: 'step plus', 'aria-label': '增加', tabindex: -1 });
+  const sync = () => {
+    const v = Number(input.value);
+    minus.disabled = !(v > min);
+    plus.disabled = !(v < lim);
+  };
+  const bump = (dir: number, size: number): boolean => {
+    const v = Number(input.value) || min;
+    const next = Math.min(lim, Math.max(min, size > 1 ? Math.round((v + dir * size) / size) * size || v + dir : v + dir));
+    if (next === v) return false;
+    input.value = String(next);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!reduced.matches)
+      input.animate(
+        [
+          { transform: `translateY(${dir > 0 ? 9 : -9}px)`, opacity: 0.2, filter: 'blur(2px)' },
+          { transform: 'none', opacity: 1, filter: 'blur(0)' },
+        ],
+        { duration: 260, easing: SPRING_SOFT },
+      );
+    return true;
+  };
+  let timer = 0;
+  const release = () => window.clearTimeout(timer);
+  for (const [button, dir] of [[minus, -1], [plus, 1]] as const) {
+    button.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || button.disabled) return;
+      e.preventDefault(); // keep the focus where it is
+      try {
+        button.setPointerCapture(e.pointerId);
+      } catch {}
+      let n = 0;
+      bump(dir, 1);
+      const repeat = () => {
+        n++;
+        const size = wide ? (n > 28 ? 10 : n > 12 ? 5 : 1) : 1;
+        if (!bump(dir, size)) return;
+        timer = window.setTimeout(repeat, Math.max(36, 130 - n * 7));
+      };
+      timer = window.setTimeout(repeat, 380);
+    });
+    button.addEventListener('pointerup', release);
+    button.addEventListener('pointercancel', release);
+    button.addEventListener('lostpointercapture', release);
+  }
+  input.addEventListener('input', sync);
+  input.addEventListener('change', sync);
+  return { el: h('div', { class: 'stepper' }, minus, h('span', { class: 'stepper-value' }, input, h('span', { class: 'unit' }, unit)), plus), sync };
 }
