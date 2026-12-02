@@ -554,12 +554,6 @@ static void handle_incoming(void *arg) {
       log_info(tfmt("Blocked unauthorized group %s", targetId), NULL);
       goto done;
     }
-    // The model runs with the host's own permissions, so only the owner and the guests in
-    // ALLOWED_USERS may drive the bot from a group; other members are ignored even when they @ it.
-    if (!strlist_has(&cfg->allowedUsers, senderId)) {
-      log_info(tfmt("Blocked unauthorized group sender %s in %s (not in ALLOWED_USERS)", senderId && *senderId ? senderId : "unknown", targetId), NULL);
-      goto done;
-    }
   } else if (!strlist_has(&cfg->allowedUsers, senderId)) {
     // First-run convenience: when no ownerOpenid or ALLOWED_USERS is configured yet, provisionally
     // allow ONE private message from the first unrejected sender so their message works immediately,
@@ -634,7 +628,7 @@ static void handle_incoming(void *arg) {
   if (*voiceText) parts[np++] = tfmt("[语音转文字] %s", voiceText);
   if (*extras.text) parts[np++] = extras.text;
   char *bodyText = tjoin(parts, np, "\n");
-  bool isAdmin = provisionalOwner || strlist_has(&cfg->adminUsers, senderId);
+  bool owner = provisionalOwner || strlist_has(&cfg->adminUsers, senderId);
   const char *senderRole = author.roleLabel;
   char *senderLabel = NULL;
   Jv *quotedMessage = NULL;
@@ -687,6 +681,28 @@ static void handle_incoming(void *arg) {
       jv_sets(e, "content", bodyText);
       jv_set(e, "attachments", jv_clone(in->attachments));
       jv_set(e, "localMedia", jv_clone(localMedia));
+      // Keep who the message @-mentioned (openid + nickname) so owner-only tools can resolve
+      // "the person I just mentioned" without trusting the model with raw ids.
+      {
+        Jv *rawMentions = jv_get(in->raw, "mentions");
+        if (jv_len(rawMentions)) {
+          Jv *seen = jv_arr();
+          for (size_t i = 0; i < jv_len(rawMentions) && jv_len(seen) < 20; i++) {
+            Jv *m = jv_at(rawMentions, i);
+            if (jv_getb(m, "is_you")) continue;
+            const char *id = jv_gets(m, "member_openid", NULL);
+            if (!id || !*id) id = jv_gets(m, "id", NULL);
+            if (!id || !*id) continue;
+            const char *nick = jv_gets(m, "member_nickname", NULL);
+            if (!nick || !*nick) nick = jv_gets(m, "username", NULL);
+            Jv *row = jv_obj();
+            jv_sets(row, "openid", id);
+            jv_sets(row, "nickname", nick && *nick ? nick : "");
+            jv_push(seen, row);
+          }
+          if (jv_len(seen)) jv_set(e, "mentions", seen); else jv_free(seen);
+        }
+      }
       jv_set(e, "msgIdx", sx.msgIdx ? jv_str(sx.msgIdx) : jv_null());
       jv_set(e, "refMsgIdx", sx.refMsgIdx ? jv_str(sx.refMsgIdx) : jv_null());
       jv_set(e, "quotedMessage", quotedMessage ? jv_clone(quotedMessage) : jv_null());
@@ -708,10 +724,16 @@ static void handle_incoming(void *arg) {
            .voiceName = clientName ? clientName : deepseekActive ? "DeepSeek" : "Claude",
            .claudeActive = !str_eq(activeBackend, "agy")};
 
-  // /new, /reset and every form of /model are the owner's alone, in both private and group chats.
-  if (is_owner_only_command(trimmed) && !isAdmin) {
+  // Sensitive commands (recall, reminders) stay with the owner; whitelisted members may use
+  // context reset, stop, reasoning effort, model switching and task commands such as drawing.
+  if (is_owner_only_command(trimmed) && !owner) {
     log_info(tfmt("Refused owner-only command from %s in %s: %s", senderId, chatKey, tslice(trimmed, 40)), NULL);
-    say(&c, c.claudeActive ? "这个指令仅对机器人管理员开放。" : "这个指令仅对机器人管理员开放。喵～", NULL, 0);
+    say(&c, "这个指令仅对机器人管理员开放。", NULL, 0);
+    goto cleanup;
+  }
+  if ((is_feature_command(trimmed) || is_task_command(trimmed)) && !owner && !is_scene_whitelisted(cfg, type, senderId)) {
+    log_info(tfmt("Refused whitelist-only command from %s in %s: %s", senderId, chatKey, tslice(trimmed, 40)), NULL);
+    say(&c, "这个功能仅对白名单成员开放。", NULL, 0);
     goto cleanup;
   }
 
@@ -1032,6 +1054,7 @@ static void handle_incoming(void *arg) {
       rest = p;
     }
     if (word_is(tndup(argTxt, (size_t)(rest - argTxt)), globalWords) && *rest) {
+      if (!owner) { say(&c, "全局默认模型仅对机器人管理员开放。", NULL, 0); goto cleanup; }
       char *targetStr = ttrim(rest);
       ModelArgs ma = parse_model_command_args(targetStr);
       Resolved r = ma.found && !ma.error && ma.resolved.found ? ma.resolved : resolve_model_input(targetStr);

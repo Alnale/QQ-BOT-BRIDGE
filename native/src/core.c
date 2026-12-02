@@ -22,6 +22,14 @@ bool is_owner(const char *openid) {
   return *cfg->ownerOpenid && str_eq(openid, cfg->ownerOpenid);
 }
 
+// Whitelists are per scene: ALLOWED_USERS only opens private chats, GROUP_ALLOWED_USERS only
+// opens groups. The owner always passes.
+bool is_scene_whitelisted(const Config *cfg, const char *type, const char *openid) {
+  if (!cfg || !openid || !*openid) return false;
+  if (*cfg->ownerOpenid && str_eq(openid, cfg->ownerOpenid)) return true;
+  return str_eq(type, "group") ? strlist_has(&cfg->groupAllowedUsers, openid) : strlist_has(&cfg->allowedUsers, openid);
+}
+
 // ASCII case-insensitive prefix match of `word` at s; returns the byte length or 0.
 static size_t match_word(const char *s, const char *word) {
   size_t n = strlen(word);
@@ -71,8 +79,13 @@ bool is_model_command(const char *text) { return starts_with_command(text, MODEL
 
 bool is_owner_only_command(const char *text) {
   const char *t = ttrim(text);
-  return str_eq(t, "/new") || str_eq(t, "/reset") || is_stop_command(t) || is_recall_command(t) || is_effort_command(t) || is_model_command(t) ||
-         starts_with_command(t, REMIND_WORDS); // reminders use the owner-only schedule tool
+  return is_recall_command(t) || starts_with_command(t, REMIND_WORDS); // recall and reminders are sensitive
+}
+
+// Features a whitelisted member may use (but a stranger may not): context reset, stop, effort, model.
+bool is_feature_command(const char *text) {
+  const char *t = ttrim(text);
+  return str_eq(t, "/new") || str_eq(t, "/reset") || is_stop_command(t) || is_effort_command(t) || is_model_command(t);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -111,8 +124,22 @@ static char *env_value(const char *key) {
 static Jv *g_envCache;
 static char *g_envActive; // heap: the file whose values win
 static int64_t g_envMtime[2] = {-1, -1}, g_envSize[2] = {-1, -1};
+// config_load runs on the gateway, MCP and console threads; the .env cache is shared state and
+// must not be freed/rebuilt while another thread is cloning it.
+static INIT_ONCE g_envOnce = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_envLock;
+static BOOL CALLBACK env_lock_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  InitializeCriticalSection(&g_envLock);
+  return TRUE;
+}
+static void env_lock(void) {
+  InitOnceExecuteOnce(&g_envOnce, env_lock_init, NULL, NULL);
+  EnterCriticalSection(&g_envLock);
+}
+static void env_unlock(void) { LeaveCriticalSection(&g_envLock); }
 
 static Jv *load_env_files(char **activePath) {
+  env_lock();
   char *legacy = tkeep(path_join(PROJECT_DIR, "app\\.env"));
   const char *paths[] = {legacy, ENV_PATH};
   int64_t mtime[2], size[2];
@@ -124,7 +151,9 @@ static Jv *load_env_files(char **activePath) {
   if (g_envCache && mtime[0] == g_envMtime[0] && mtime[1] == g_envMtime[1] &&
       size[0] == g_envSize[0] && size[1] == g_envSize[1]) {
     *activePath = g_envActive ? tdup(g_envActive) : NULL;
-    return jv_clone(g_envCache);
+    Jv *cached = jv_clone(g_envCache);
+    env_unlock();
+    return cached;
   }
   Jv *merged = jv_obj();
   *activePath = NULL;
@@ -140,6 +169,7 @@ static Jv *load_env_files(char **activePath) {
   free(g_envActive);
   g_envActive = *activePath ? xstrdup(*activePath) : NULL;
   for (int i = 0; i < 2; i++) g_envMtime[i] = mtime[i], g_envSize[i] = size[i];
+  env_unlock();
   return merged;
 }
 
@@ -222,6 +252,67 @@ char *config_get(const char *key, const char *fallback) {
   char *v = get_from(merged, key, fallback);
   jv_free(merged);
   return v;
+}
+
+static bool env_is_set(const char *key) {
+  wchar_t *wk = u8_to_w(key);
+  DWORD n = GetEnvironmentVariableW(wk, NULL, 0);
+  free(wk);
+  return n > 0;
+}
+
+bool config_save_list(const char *key, const StrList *values, char **error) {
+  *error = NULL;
+  if (!key || !*key) { *error = "缺少配置项名称"; return false; }
+  if (env_is_set(key)) { *error = tfmt("%s 由系统环境变量设置，机器人无法修改；请改环境变量后重启。", key); return false; }
+  const Config *cfg = config_load();
+  const char *path = cfg->activeEnvPath;
+  FileLock *lock = flock_acquire(path);
+  if (!lock) { *error = "无法锁定 .env 文件"; return false; }
+
+  char *line = tfmt("%s=%s", key, values && values->len ? tjoin(values->items, values->len, ",") : "");
+  size_t n = 0;
+  char *text = file_read(path, &n);
+  const char *nl = text && strstr(text, "\r\n") ? "\r\n" : "\n";
+  Buf out = {0};
+  bool replaced = false;
+  size_t kl = strlen(key);
+  if (text) {
+    for (char *p = text; *p;) {
+      char *eol = strchr(p, '\n');
+      size_t len = eol ? (size_t)(eol - p) + 1 : strlen(p);
+      size_t bodyLen = len;
+      while (bodyLen && (p[bodyLen - 1] == '\n' || p[bodyLen - 1] == '\r')) bodyLen--;
+      char *body = tndup(p, bodyLen);
+      bool match = strncmp(body, key, kl) == 0;
+      if (match) {
+        const char *q = body + kl;
+        while (*q == ' ' || *q == '\t') q++;
+        match = *q == '=';
+      }
+      if (match) {
+        if (!replaced) {
+          buf_puts(&out, line);
+          buf_puts(&out, nl);
+          replaced = true;
+        }
+      } else {
+        buf_put(&out, p, len);
+      }
+      p += len;
+    }
+  }
+  if (!replaced) {
+    if (out.len && out.p[out.len - 1] != '\n') buf_puts(&out, nl);
+    buf_puts(&out, line);
+    buf_puts(&out, nl);
+  }
+  bool ok = file_write_atomic(path, out.p, out.len);
+  buf_free(&out);
+  free(text);
+  flock_release(lock);
+  if (!ok) { *error = tfmt("写入 %s 失败", path); return false; }
+  return true;
 }
 
 // Number(s) || fallback, as the Node config did: "" and garbage give the fallback.
@@ -309,16 +400,24 @@ const Config *config_load(void) {
   c->mcpPort = clampi(js_number_or(GET("QQ_MCP_PORT", "18790"), 0), 0, 65535);
   c->mcpToken = GET("QQ_MCP_TOKEN", "");
 
-  // The owner (QQ_OWNER_OPENID) always may chat. ALLOWED_USERS adds guests who can chat with Gemini.
+  // The owner (QQ_OWNER_OPENID) always may chat. ALLOWED_USERS adds private-chat guests.
   StrList listed = split_list(GET("ALLOWED_USERS", ""));
   for (size_t i = 0; i < listed.len; i++)
     if (!*c->ownerOpenid || !str_eq(listed.items[i], c->ownerOpenid)) strlist_add(&c->guestUsers, listed.items[i]);
   if (*c->ownerOpenid) strlist_add(&c->allowedUsers, c->ownerOpenid);
   for (size_t i = 0; i < c->guestUsers.len; i++) strlist_add(&c->allowedUsers, c->guestUsers.items[i]);
+  // GROUP_ALLOWED_USERS opens group chats only; it grants no private-chat access.
+  StrList groupListed = split_list(GET("GROUP_ALLOWED_USERS", ""));
+  if (*c->ownerOpenid) strlist_add(&c->groupAllowedUsers, c->ownerOpenid);
+  for (size_t i = 0; i < groupListed.len; i++)
+    if (!*c->ownerOpenid || !str_eq(groupListed.items[i], c->ownerOpenid)) strlist_add(&c->groupAllowedUsers, groupListed.items[i]);
   if (*c->ownerOpenid) {
     strlist_add(&c->claudeAllowedUsers, c->ownerOpenid);
     strlist_add(&c->adminUsers, c->ownerOpenid);
   }
+  // Whitelisted members may also pick Claude: they are trusted chat partners, not strangers.
+  for (size_t i = 0; i < c->guestUsers.len; i++) strlist_add(&c->claudeAllowedUsers, c->guestUsers.items[i]);
+  for (size_t i = 0; i < c->groupAllowedUsers.len; i++) strlist_add(&c->claudeAllowedUsers, c->groupAllowedUsers.items[i]);
   StrList groups = split_list(GET("ALLOWED_GROUPS", ""));
   bool disabledByList = groups.len > 0;
   for (size_t i = 0; i < groups.len; i++)

@@ -5,7 +5,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
-import { EXE, Harness, OWNER, GUEST, GROUP, MCP_TOKEN, ROOT, sleep, textOf } from './harness.ts';
+import { EXE, Harness, OWNER, GUEST, DM_ONLY, GROUP_ONLY, GROUP, MCP_TOKEN, ROOT, sleep, textOf } from './harness.ts';
 
 const h = new Harness();
 const c2c = h.c2c.bind(h);
@@ -47,13 +47,21 @@ test('/model help lists the Gemini, Claude and DeepSeek models as buttons, plus 
   assert.equal(reply.body.keyboard.content.rows[0].buttons[0].action.type, 2);
 });
 
-test('guest cannot use owner-only commands; nickname from the event is used', async () => {
-  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
-    id: 'g-new', group_openid: GROUP, content: '/new', attachments: [],
-    author: { member_openid: GUEST, member_nickname: '路人甲', member_role: 'member' },
-  });
-  const reply = await h.waitFor(() => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === 'g-new'), 8000, 'refusal');
-  assert.match(textOf(reply), /仅对机器人管理员开放/);
+test('whitelisted group guests can switch models, while sensitive commands stay owner-only', async () => {
+  const groupReply = (id: string) => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === id);
+  const guestSays = (id: string, content: string) =>
+    h.pushEvent('GROUP_AT_MESSAGE_CREATE', { id, group_openid: GROUP, content, attachments: [], author: { member_openid: GUEST, member_nickname: '路人甲', member_role: 'member' } });
+
+  guestSays('g-model-guest', '/model neon');
+  const switched = await h.waitFor(() => groupReply('g-model-guest'), 8000, 'whitelist model switch');
+  assert.match(textOf(switched), /Gemini 4 Neon/);
+
+  guestSays('g-model-back', '/model default');
+  await h.waitFor(() => groupReply('g-model-back'), 8000, 'model restored');
+
+  guestSays('g-remind-guest', '/提醒 10分钟后 喝水');
+  const refused = await h.waitFor(() => groupReply('g-remind-guest'), 8000, 'owner-only reminder');
+  assert.match(textOf(refused), /仅对机器人管理员开放/);
 });
 
 test('group chatter without @ becomes context; mentions and roles are resolved', async () => {
@@ -238,7 +246,7 @@ test('DeepSeek runs natively on dsh ACP: model, reasoning effort, MCP mount, ses
   await h.waitFor(() => chatModel() === null, 8000, 'back to default');
 });
 
-test('group commands: /帮助 lists them, /新对话 is the owner-only /new, /翻译 without text shows usage', async () => {
+test('group commands: /帮助 lists them, whitelisted /新对话 works, /撤回 stays owner-only', async () => {
   const groupReply = (id: string) => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === id);
   const guestSays = (id: string, content: string) =>
     h.pushEvent('GROUP_AT_MESSAGE_CREATE', { id, group_openid: GROUP, content, attachments: [], author: { member_openid: GUEST, member_nickname: '路人甲' } });
@@ -247,7 +255,10 @@ test('group commands: /帮助 lists them, /新对话 is the owner-only /new, /�
   assert.match(textOf(help), /\/总结[\s\S]*\/停止/);
   assert.ok(help.body.keyboard);
   guestSays('g-newcn', '/新对话');
-  const refused = await h.waitFor(() => groupReply('g-newcn'), 8000, 'owner-only');
+  const archived = await h.waitFor(() => groupReply('g-newcn'), 8000, 'whitelist new');
+  assert.match(textOf(archived), /归档|新对话/);
+  guestSays('g-recall-guest', '/撤回');
+  const refused = await h.waitFor(() => groupReply('g-recall-guest'), 8000, 'owner-only recall');
   assert.match(textOf(refused), /仅对机器人管理员开放/);
   guestSays('g-tr', '/翻译');
   const usage = await h.waitFor(() => groupReply('g-tr'), 8000, 'usage');
@@ -546,7 +557,7 @@ test('console: chats, switching a model, starting a CLI ahead, and the idle poli
   assert.equal(chatModel(), undefined);
 });
 
-test('group messages from members outside ALLOWED_USERS are ignored, while the owner still chats there', async () => {
+test('group strangers can chat, while advanced commands need the group whitelist', async () => {
   const STRANGER = 'STRANGER000000000000000000000002';
   const groupKey = `group:${GROUP}`;
   const groupReply = (id: string) => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === id);
@@ -560,24 +571,29 @@ test('group messages from members outside ALLOWED_USERS are ignored, while the o
   assert.equal(h.state().inbox?.['stranger-c2c'], undefined);
   assert.equal(h.sentTo(`/v2/users/${STRANGER}`).length, 0);
 
-  // A group message from someone outside ALLOWED_USERS never reaches the model or the inbox.
+  // A group member outside GROUP_ALLOWED_USERS can still chat normally.
   h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
     id: 'stranger-g-ask', group_openid: GROUP, content: '群友问Claude', attachments: [],
     author: { member_openid: STRANGER, member_nickname: '群友乙' },
   });
-  await sleep(600);
-  assert.equal(h.state().inbox?.['stranger-g-ask'], undefined);
-  assert.equal(groupReply('stranger-g-ask'), undefined);
+  const answer = await h.waitFor(() => groupReply('stranger-g-ask'), 10000, 'stranger chat reply');
+  assert.match(textOf(answer), /Claude 假装回答：群友问Claude/);
 
-  // The owner's group messages are still answered on Claude (the default model here).
+  // Advanced commands are whitelist-only for group members.
   h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
-    id: 'owner-g-claude', group_openid: GROUP, content: '群主问Claude', attachments: [],
-    author: { member_openid: OWNER, member_nickname: '群主' },
+    id: 'stranger-g-model', group_openid: GROUP, content: '/model neon', attachments: [],
+    author: { member_openid: STRANGER, member_nickname: '群友乙' },
   });
-  const claudeAns = await h.waitFor(() => groupReply('owner-g-claude'), 10000, 'owner claude reply');
-  assert.match(textOf(claudeAns), /Claude 假装回答：群主问Claude/);
+  const refusedModel = await h.waitFor(() => groupReply('stranger-g-model'), 8000, 'stranger model refusal');
+  assert.match(textOf(refusedModel), /仅对白名单成员开放/);
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'stranger-g-draw', group_openid: GROUP, content: '/画图 一只猫', attachments: [],
+    author: { member_openid: STRANGER, member_nickname: '群友乙' },
+  });
+  const refusedDraw = await h.waitFor(() => groupReply('stranger-g-draw'), 8000, 'stranger drawing refusal');
+  assert.match(textOf(refusedDraw), /仅对白名单成员开放/);
 
-  // And when the owner switches the group to Gemini, the owner gets Gemini replies too.
+  // The owner still gets Gemini replies after switching the group model.
   await consoleFetch('/api/chats/model', { chatKey: groupKey, model: 'neon' });
   h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
     id: 'owner-g-gemini', group_openid: GROUP, content: '群主问Gemini', attachments: [],
@@ -588,6 +604,110 @@ test('group messages from members outside ALLOWED_USERS are ignored, while the o
   assert.equal(callFor('owner-g-gemini')[0]?.managedAgy, '1');
 
   await consoleFetch('/api/chats/model', { chatKey: groupKey, model: 'default' });
+});
+
+test('private and group whitelists are separate lists', async () => {
+  const groupReply = (id: string) => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === id);
+
+  // The private whitelist opens C2C chats.
+  h.pushEvent('C2C_MESSAGE_CREATE', { id: 'dm-only-ok', content: '/ping', attachments: [], author: { user_openid: DM_ONLY } });
+  const dm = await h.waitFor(() => h.sentTo(`/v2/users/${DM_ONLY}`).find((c) => c.body.msg_id === 'dm-only-ok'), 8000, 'dm whitelist reply');
+  assert.match(textOf(dm), /在线/);
+
+  // In a group it is a normal stranger: chat works, advanced commands do not.
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'dm-only-group', group_openid: GROUP, content: '私聊白名单在群里', attachments: [],
+    author: { member_openid: DM_ONLY, member_nickname: '私聊甲' },
+  });
+  const dmChat = await h.waitFor(() => groupReply('dm-only-group'), 10000, 'dm whitelist group chat');
+  assert.match(textOf(dmChat), /假装回答/);
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'dm-only-model', group_openid: GROUP, content: '/model neon', attachments: [],
+    author: { member_openid: DM_ONLY, member_nickname: '私聊甲' },
+  });
+  const refused = await h.waitFor(() => groupReply('dm-only-model'), 8000, 'dm whitelist group command refusal');
+  assert.match(textOf(refused), /仅对白名单成员开放/);
+
+  // The group whitelist opens advanced group commands.
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'group-only-model', group_openid: GROUP, content: '/model neon', attachments: [],
+    author: { member_openid: GROUP_ONLY, member_nickname: '群友丙' },
+  });
+  const switched = await h.waitFor(() => groupReply('group-only-model'), 8000, 'group whitelist model switch');
+  assert.match(textOf(switched), /Gemini 4 Neon/);
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'group-only-back', group_openid: GROUP, content: '/model default', attachments: [],
+    author: { member_openid: GROUP_ONLY, member_nickname: '群友丙' },
+  });
+  await h.waitFor(() => groupReply('group-only-back'), 8000, 'group whitelist model restored');
+
+  // It still cannot open a private chat.
+  h.pushEvent('C2C_MESSAGE_CREATE', { id: 'group-only-dm', content: '你好', attachments: [], author: { user_openid: GROUP_ONLY } });
+  await sleep(600);
+  assert.equal(h.state().inbox?.['group-only-dm'], undefined);
+  assert.equal(h.sentTo(`/v2/users/${GROUP_ONLY}`).length, 0);
+});
+
+test('the owner can add and remove a mentioned member from the group whitelist', async () => {
+  const NEWBIE = 'NEWBIE0000000000000000000000000001';
+  const groupKey = `group:${GROUP}`;
+  const groupReply = (id: string) => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === id);
+
+  // The owner @-mentions NEWBIE in the group; the openid is kept with the message.
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'wl-add-msg', group_openid: GROUP, content: `<@${NEWBIE}> 把他加入群功能白名单`, attachments: [],
+    author: { member_openid: OWNER, member_nickname: '群主' },
+    mentions: [{ member_openid: NEWBIE, member_nickname: '新人群友' }],
+  });
+  await h.waitFor(() => h.state().inbox?.['wl-add-msg']?.mentions?.length === 1, 8000, 'mention stored');
+
+  const added = await mcpTool(clientSid, 'qq_bot_whitelist', {
+    action: 'add', scope: 'group', chat_key: groupKey, msg_id: 'wl-add-msg', mention: '新人群友',
+  });
+  assert.equal(added.isError, false);
+  assert.equal(added.added.length, 1);
+  assert.equal(added.added[0].openid, NEWBIE);
+  const envText = fs.readFileSync(h.file('empty.env'), 'utf8');
+  assert.ok(envText.includes('GROUP_ALLOWED_USERS=') && envText.includes(NEWBIE));
+
+  // Effective from the next message: the new whitelist member may switch models.
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'wl-newbie-switch', group_openid: GROUP, content: '/model neon', attachments: [],
+    author: { member_openid: NEWBIE, member_nickname: '新人群友' },
+  });
+  const switched = await h.waitFor(() => groupReply('wl-newbie-switch'), 8000, 'newbie model switch');
+  assert.match(textOf(switched), /Gemini 4 Neon/);
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'wl-newbie-back', group_openid: GROUP, content: '/model default', attachments: [],
+    author: { member_openid: NEWBIE, member_nickname: '新人群友' },
+  });
+  await h.waitFor(() => groupReply('wl-newbie-back'), 8000, 'newbie model restored');
+
+  // Removing the same mention takes the permission away again.
+  const removed = await mcpTool(clientSid, 'qq_bot_whitelist', {
+    action: 'remove', scope: 'group', chat_key: groupKey, msg_id: 'wl-add-msg', mention: '新人群友',
+  });
+  assert.equal(removed.isError, false);
+  assert.equal(removed.removed.length, 1);
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'wl-newbie-refused', group_openid: GROUP, content: '/model neon', attachments: [],
+    author: { member_openid: NEWBIE, member_nickname: '新人群友' },
+  });
+  const refused = await h.waitFor(() => groupReply('wl-newbie-refused'), 8000, 'newbie refused after removal');
+  assert.match(textOf(refused), /仅对白名单成员开放/);
+
+  // A non-owner cannot manage the whitelist, even with a valid message id.
+  h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
+    id: 'wl-stranger-msg', group_openid: GROUP, content: '我也要进白名单', attachments: [],
+    author: { member_openid: NEWBIE, member_nickname: '新人群友' },
+  });
+  await h.waitFor(() => h.state().inbox?.['wl-stranger-msg'], 8000, 'stranger message stored');
+  const denied = await mcp('tools/call', {
+    name: 'qq_bot_whitelist',
+    arguments: { action: 'add', scope: 'group', chat_key: groupKey, msg_id: 'wl-stranger-msg', user_openid: NEWBIE },
+  }, { sid: clientSid });
+  assert.equal(denied.body.result.isError, true);
+  assert.match(denied.body.result.content[0].text, /Only the bot administrator/);
 });
 
 function runStdioMcp(env: NodeJS.ProcessEnv, reqs: object[]): Promise<any[]> {

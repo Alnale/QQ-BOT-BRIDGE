@@ -18,7 +18,8 @@ bool is_stop_command(const char *text);
 bool is_recall_command(const char *text);
 bool is_effort_command(const char *text);
 bool is_model_command(const char *text);        // /model or /模型 followed by space or end
-bool is_owner_only_command(const char *text);
+bool is_owner_only_command(const char *text);   // sensitive: recall, reminders
+bool is_feature_command(const char *text);      // whitelisted: new/reset/stop/effort/model
 // text starts with one of the words (each with a leading '/') followed by JS space or the end; case-insensitive ASCII.
 bool starts_with_command(const char *text, const char *const *words);
 char *command_rest(const char *text, const char *const *words);  // what follows the command, trimmed
@@ -37,10 +38,15 @@ typedef struct {
   bool sandbox, typingNotify, streamC2c, enableInteraction, enableGroupMemberEvent, groupContext, allowGroups;
   int groupReplyLimit; // 0: none
   int claudeTimeoutSec, agyTimeoutSec, dshTimeoutSec, cliIdleMinutes, cliMaxResident, mcpPort;
-  StrList allowedUsers, guestUsers, claudeAllowedUsers, adminUsers, allowedGroups;
+  StrList allowedUsers, guestUsers, claudeAllowedUsers, adminUsers, allowedGroups, groupAllowedUsers;
 } Config;
 const Config *config_load(void);                 // temporary
+// Owner, or a member of this scene's whitelist: ALLOWED_USERS for c2c, GROUP_ALLOWED_USERS for groups.
+bool is_scene_whitelisted(const Config *cfg, const char *type, const char *openid);
 bool config_save_credentials(const char *appId, const char *appSecret, const char *ownerOpenid);
+// Replaces one comma-separated list in the active .env. Fails when the key is supplied by the
+// process environment (which takes precedence) or the file cannot be written.
+bool config_save_list(const char *key, const StrList *values, char **error);
 char *config_get(const char *key, const char *fallback);   // one setting: environment first, then .env
 
 // ---- models ----

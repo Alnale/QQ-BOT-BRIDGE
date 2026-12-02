@@ -222,6 +222,65 @@
       }
     },
     {
+      "name": "qq_bot_whitelist",
+      "description": "Owner-only. Manage the group feature whitelist (GROUP_ALLOWED_USERS) from a group chat: action add, remove or list. Resolve people from the current message's @ mentions with mention (nickname), mention_index (1-based among non-bot mentions) or all_mentions, or pass user_openid / user_openids. Only the bot administrator may call this; never read openids aloud in the group. Changes apply from the next message.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "remove",
+              "list"
+            ]
+          },
+          "chat_key": {
+            "type": "string",
+            "description": "The group chat, \"group:<group_openid>\", of the owner's message."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "The owner's message id; its @ mentions supply the target openids."
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "group"
+            ],
+            "description": "Only the group whitelist is supported for now."
+          },
+          "mention": {
+            "type": "string",
+            "description": "Nickname of an @-mentioned member in this message, e.g. \"小明\"."
+          },
+          "mention_index": {
+            "type": "number",
+            "description": "1-based index among the message's non-bot mentions."
+          },
+          "all_mentions": {
+            "type": "boolean",
+            "description": "Apply to every non-bot member mentioned in this message."
+          },
+          "user_openid": {
+            "type": "string",
+            "description": "Member openid when it is already known."
+          },
+          "user_openids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "action",
+          "chat_key",
+          "msg_id"
+        ]
+      }
+    },
+    {
       "name": "qq_bot_send_media",
       "description": "Upload and send an image, video, voice or file back to a QQ private chat or group chat via Tencent Official QQ Bot OpenAPI v2 rich media (msg_type: 7). Supports a local file_path (up to 200MB; files over 5MB are uploaded in parts) or a public url. Voice must be silk; other audio is sent as a file.",
       "inputSchema": {

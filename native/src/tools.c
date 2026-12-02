@@ -80,6 +80,15 @@ static bool caller_is_admin(const char *chatKey, const char *msgId) {
   return !sender || is_owner(sender);
 }
 
+// Non-sensitive features (model switching, context reset): the owner or a member of the scene's
+// whitelist (ALLOWED_USERS for c2c, GROUP_ALLOWED_USERS for groups). Local clients pass.
+static bool caller_can_use_features(const char *chatKey, const char *msgId) {
+  char *sender = sender_of_msg(chatKey, msgId);
+  if (!sender) return true;
+  const Config *cfg = config_load();
+  return is_scene_whitelisted(cfg, chatKey && str_starts(chatKey, "group:") ? "group" : "c2c", sender);
+}
+
 // A tool call may only send to the chat its triggering message came from; without a known
 // message (local MCP clients, console actions) there is nothing to bind and the call passes.
 static bool chat_is_msg_chat(const char *chatKey, const char *msgId) {
@@ -123,6 +132,205 @@ static bool sender_may_send_path(const char *chatKey, const char *msgId, const c
 static const char *sarg(const Jv *args, const char *key) {
   Jv *v = jv_get(args, key);
   return jv_is(v, JV_STR) ? v->s : NULL;
+}
+
+#define OWNER_ONLY                                                                                                                                       \
+  "Only the bot administrator can use this (a permission, not a form of address). Tell the user it is limited to the 机器人管理员; do not call anyone " \
+  "主人, and do not try to work around it."
+
+// ---- group feature whitelist (GROUP_ALLOWED_USERS) ----
+
+#define WHITELIST_KEY "GROUP_ALLOWED_USERS"
+#define WHITELIST_MAX 200
+
+static bool valid_openid(const char *id) {
+  if (!id || !*id || strlen(id) > 128) return false;
+  for (const unsigned char *p = (const unsigned char *)id; *p; p++)
+    if (*p <= ' ' || *p == ',' || *p == 0x7f) return false;
+  return true;
+}
+
+// A comma-separated config list, trimmed and deduplicated; items are temporaries.
+static StrList csv_list(const char *value) {
+  StrList l = {0};
+  const char *p = value ? value : "";
+  while (*p) {
+    const char *comma = strchr(p, ',');
+    size_t n = comma ? (size_t)(comma - p) : strlen(p);
+    char *item = ttrim(tndup(p, n));
+    if (*item) {
+      bool dup = false;
+      for (size_t i = 0; i < l.len && !dup; i++) dup = str_eq(l.items[i], item);
+      if (!dup) {
+        char **items = talloc((l.len + 1) * sizeof *items);
+        if (l.len) memcpy(items, l.items, l.len * sizeof *items);
+        items[l.len++] = item;
+        l.items = items;
+      }
+    }
+    p = comma ? comma + 1 : p + n;
+  }
+  return l;
+}
+
+static bool list_has(const StrList *l, const char *id) {
+  for (size_t i = 0; i < l->len; i++)
+    if (str_eq(l->items[i], id)) return true;
+  return false;
+}
+
+static void list_push(StrList *l, const char *id) {
+  char **items = talloc((l->len + 1) * sizeof *items);
+  if (l->len) memcpy(items, l->items, l->len * sizeof *items);
+  items[l->len++] = tdup(id);
+  l->items = items;
+}
+
+static bool list_drop(StrList *l, const char *id) {
+  char **items = talloc((l->len + 1) * sizeof *items);
+  size_t n = 0;
+  bool removed = false;
+  for (size_t i = 0; i < l->len; i++) {
+    if (str_eq(l->items[i], id)) removed = true;
+    else items[n++] = l->items[i];
+  }
+  l->items = items;
+  l->len = n;
+  return removed;
+}
+
+static void targets_push(Jv *arr, const char *openid, const char *nickname) {
+  if (!valid_openid(openid)) return;
+  for (size_t i = 0; i < jv_len(arr); i++)
+    if (str_eq(jv_gets(jv_at(arr, i), "openid", ""), openid)) return;
+  Jv *row = jv_obj();
+  jv_sets(row, "openid", openid);
+  jv_sets(row, "nickname", nickname && *nickname ? nickname : "");
+  jv_push(arr, row);
+}
+
+static Jv *whitelist_tool(const Jv *args, const char *chatKey, const char *msgId) {
+  const Config *cfg = config_load();
+  if (!chatKey || !str_starts(chatKey, "group:")) return text_error("群聊功能白名单只能在群聊里管理。");
+  if (!msgId || !*msgId || !is_owner(sender_of_msg(chatKey, msgId))) return text_error(OWNER_ONLY);
+  const char *action = sarg(args, "action");
+  if (!action || !(str_eq(action, "add") || str_eq(action, "remove") || str_eq(action, "list")))
+    return text_error("action 必须是 add、remove 或 list。");
+  const char *scope = sarg(args, "scope");
+  if (scope && *scope && !str_eq(scope, "group")) return text_error("目前只支持群聊功能白名单（scope=group）。");
+
+  char *raw = config_get(WHITELIST_KEY, ""); // temporary, like every config_get result
+  StrList list = csv_list(raw);
+
+  if (str_eq(action, "list")) {
+    Jv *members = jv_arr(), *state = state_read(), *nicks = jv_get(state, "memberNicks");
+    for (size_t i = 0; i < list.len; i++) {
+      Jv *row = jv_obj();
+      jv_sets(row, "openid", list.items[i]);
+      jv_sets(row, "nickname", jv_gets(nicks, list.items[i], ""));
+      jv_push(members, row);
+    }
+    jv_free(state);
+    Jv *o = jv_obj();
+    jv_setb(o, "ok", true);
+    jv_sets(o, "action", action);
+    jv_sets(o, "scope", "group");
+    jv_set(o, "members", members);
+    jv_setn(o, "count", (double)list.len);
+    jv_sets(o, "note", "openid 仅供内部识别，不要在群里复述。");
+    return tool_result(o, false);
+  }
+
+  Jv *targets = jv_arr();
+  const char *one = sarg(args, "user_openid");
+  if (one) targets_push(targets, one, "");
+  Jv *many = (Jv *)jv_get(args, "user_openids");
+  for (size_t i = 0; i < jv_len(many); i++) targets_push(targets, jv_gets(jv_at(many, i), NULL, ""), "");
+
+  // Resolve "@someone in this message" from the inbox, never from what the model claims.
+  Jv *state = state_read();
+  Jv *mentions = jv_get(jv_get(jv_get(state, "inbox"), msgId), "mentions");
+  const char *mention = sarg(args, "mention");
+  char *wanted = mention ? ttrim(tdup(mention)) : NULL;
+  double index = arg_num(args, "mention_index");
+  bool all = jv_truthy(jv_get(args, "all_mentions"));
+  for (size_t i = 0; i < jv_len(mentions); i++) {
+    Jv *m = jv_at(mentions, i);
+    const char *nick = jv_gets(m, "nickname", "");
+    bool picked = all || (wanted && *wanted && str_eq(nick, wanted)) || (!isnan(index) && index >= 1 && (size_t)index == i + 1);
+    if (picked) targets_push(targets, jv_gets(m, "openid", ""), nick);
+  }
+  jv_free(state);
+
+  if (!jv_len(targets)) {
+    jv_free(targets);
+    return text_error("请 @ 要操作的人，或提供 user_openid / user_openids。");
+  }
+
+  Jv *added = jv_arr(), *already = jv_arr(), *removed = jv_arr(), *missing = jv_arr();
+  for (size_t i = 0; i < jv_len(targets); i++) {
+    Jv *t = jv_at(targets, i);
+    const char *id = jv_gets(t, "openid", "");
+    const char *nick = jv_gets(t, "nickname", "");
+    if (*cfg->ownerOpenid && str_eq(id, cfg->ownerOpenid)) {
+      if (str_eq(action, "remove")) {
+        jv_free(targets), jv_free(added), jv_free(already), jv_free(removed), jv_free(missing);
+        return text_error("机器人管理员始终拥有权限，不能从白名单移除。");
+      }
+      Jv *row = jv_obj();
+      jv_sets(row, "openid", id);
+      jv_sets(row, "nickname", nick);
+      jv_push(already, row);
+      continue;
+    }
+    if (str_eq(action, "add")) {
+      if (list_has(&list, id)) {
+        Jv *row = jv_obj();
+        jv_sets(row, "openid", id);
+        jv_sets(row, "nickname", nick);
+        jv_push(already, row);
+        continue;
+      }
+      if (list.len >= WHITELIST_MAX) {
+        jv_free(targets), jv_free(added), jv_free(already), jv_free(removed), jv_free(missing);
+        return text_error("白名单最多 200 人，请先移除一些成员。");
+      }
+      list_push(&list, id);
+      Jv *row = jv_obj();
+      jv_sets(row, "openid", id);
+      jv_sets(row, "nickname", nick);
+      jv_push(added, row);
+    } else {
+      bool had = list_drop(&list, id);
+      Jv *row = jv_obj();
+      jv_sets(row, "openid", id);
+      jv_sets(row, "nickname", nick);
+      jv_push(had ? removed : missing, row);
+    }
+  }
+  jv_free(targets);
+
+  bool changed = jv_len(added) > 0 || jv_len(removed) > 0;
+  if (changed) {
+    char *err = NULL;
+    if (!config_save_list(WHITELIST_KEY, &list, &err)) {
+      jv_free(added), jv_free(already), jv_free(removed), jv_free(missing);
+      return text_error(err ? err : "保存群聊功能白名单失败");
+    }
+  }
+
+  Jv *o = jv_obj();
+  jv_setb(o, "ok", true);
+  jv_sets(o, "action", action);
+  jv_sets(o, "scope", "group");
+  jv_set(o, "added", added);
+  jv_set(o, "already", already);
+  jv_set(o, "removed", removed);
+  jv_set(o, "missing", missing);
+  jv_setn(o, "count", (double)list.len);
+  jv_sets(o, "note", changed ? "已写入 GROUP_ALLOWED_USERS，下一条消息起生效；openid 仅供内部识别，不要在群里复述。"
+                             : "白名单没有变化。");
+  return tool_result(o, false);
 }
 
 // The built-in stickers (agy-meme) and their copies imported into data/library all show 哈基米 herself.
@@ -305,10 +513,6 @@ static bool is_shared_tool(const char *name) {
   return false;
 }
 
-#define OWNER_ONLY                                                                                                                                       \
-  "Only the bot administrator can use this (a permission, not a form of address). Tell the user it is limited to the 机器人管理员; do not call anyone " \
-  "主人, and do not try to work around it."
-
 static Jv *call_shared_tool(const char *name, const Jv *args, const char *chatKey, const char *msgId, const char *senderId, const char *persona,
                             char **error) {
   const Config *cfg = config_load();
@@ -423,6 +627,7 @@ static Jv *status_result(void) {
   jv_sets(o, "effectiveGlobalModel", eff);
   jv_sets(o, "effectiveGlobalModelLabel", format_model_label(eff));
   jv_set(o, "allowedUsers", strlist_json(&cfg->allowedUsers));
+  jv_set(o, "groupAllowedUsers", strlist_json(&cfg->groupAllowedUsers));
   jv_setb(o, "allowGroups", cfg->allowGroups);
   jv_set(o, "allowedGroups", strlist_json(&cfg->allowedGroups));
   jv_set(o, "availablePresets", model_presets());
@@ -541,6 +746,7 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   char *error = NULL;
   if (out) goto done;
 
+  if (str_eq(name, "qq_bot_whitelist")) { out = whitelist_tool(args, chatKey, msgId); goto done; }
   if (str_eq(name, "qq_bot_library")) {
     if (!caller_is_admin(chatKey, msgId)) { out = text_error(OWNER_ONLY); goto done; }
     out = library_tool(args, persona); goto done;
@@ -663,7 +869,7 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   }
 
   if (str_eq(name, "qq_bot_reset_session")) {
-    if (!caller_is_admin(chatKey, msgId)) { out = text_error(OWNER_ONLY); goto done; }
+    if (!caller_can_use_features(chatKey, msgId)) { out = text_error(OWNER_ONLY); goto done; }
     bool existed = false;
     if (!reset_gemini_context(chatKey, &existed)) { out = tool_error(name, STATE_SAVE_ERROR); goto done; }
     if (existed) ledger_cancel_chat(chatKey, "gemini", NULL);
@@ -676,7 +882,7 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   }
 
   if (str_eq(name, "qq_bot_set_model")) {
-    if (!caller_is_admin(chatKey, msgId)) { out = text_error(OWNER_ONLY); goto done; }
+    if (!caller_can_use_features(chatKey, msgId)) { out = text_error(OWNER_ONLY); goto done; }
     out = set_model_result(args);
     goto done;
   }

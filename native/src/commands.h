@@ -16,6 +16,7 @@ extern const size_t N_GROUP_COMMANDS, N_C2C_COMMANDS;
 char *expand_command_alias(const char *text);
 bool is_help_command(const char *text);
 bool is_gemini_only_command(const char *text);   // /画图
+bool is_task_command(const char *text);          // /总结 /翻译 /搜索 /画图 /表情 /提醒
 
 typedef struct {
   bool found;

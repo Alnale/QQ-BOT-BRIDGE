@@ -14,6 +14,8 @@ export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'
 export const FIXTURES = path.join(ROOT, 'tests', 'fixtures');
 export const OWNER = 'D46A24819925CA0DF842F572358C8120';
 export const GUEST = 'GUEST0000000000000000000000000001';
+export const DM_ONLY = 'DMONLY0000000000000000000000000001';
+export const GROUP_ONLY = 'GROUPONLY00000000000000000000000001';
 export const GROUP = 'GROUP000000000000000000000000AAAA';
 export const MCP_TOKEN = 'e2e-mcp-token';
 
@@ -105,7 +107,9 @@ export class Harness {
     // A valid cached token so the gateway never calls the real token endpoint.
     fs.writeFileSync(path.join(this.tmp, 'token-cache.json'), JSON.stringify({ appId: extraEnv.QQ_APP_ID || 'e2e-app', accessToken: 'tok', expiresAt: Date.now() + 3600_000 }));
     const envFile = path.join(this.tmp, 'empty.env');
-    fs.writeFileSync(envFile, '');
+    // The group whitelist lives in the .env file so the owner-facing tool can edit it; process
+    // environment values would take precedence and make it read-only.
+    fs.writeFileSync(envFile, `GROUP_ALLOWED_USERS=${GUEST},${GROUP_ONLY}\n`);
 
     this.server = http.createServer(async (req, res) => {
       const chunks: Buffer[] = [];
@@ -173,7 +177,7 @@ export class Harness {
       QQ_OWNER_OPENID: OWNER,
       QQ_API_BASE: `http://127.0.0.1:${this.port}`,
       QQ_TOKEN_ENDPOINT: `http://127.0.0.1:${this.port}/token`,
-      ALLOWED_USERS: GUEST,
+      ALLOWED_USERS: `${GUEST},${DM_ONLY}`,
       QQ_TYPING_NOTIFY: 'false',
       QQ_SCHEDULE_INTERVAL_MS: '300',
       AGY_MODEL: 'claude-sonnet-high',

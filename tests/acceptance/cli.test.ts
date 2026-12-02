@@ -113,7 +113,10 @@ test('connection diagnostics, menu preview, partial apply, retry and scoped remo
       assert.equal(items.length, 10);
       assert.ok(items.some((item: any) => item.name === '/画图'));
       assert.equal(items[0].only_admin, request.body.scope === 'group' ? false : undefined);
-      if (request.body.scope === 'group') assert.equal(items.at(-1).only_admin, true);
+      if (request.body.scope === 'group') {
+        assert.equal(items.find((item: any) => item.name === '/提醒').only_admin, true);
+        assert.equal(items.find((item: any) => item.name === '/模型').only_admin, false);
+      }
     }
     await cli(['setup-menu', '--remove'], env);
     assert.deepEqual(record(), []);

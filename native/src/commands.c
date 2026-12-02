@@ -6,8 +6,8 @@ const PanelCommand GROUP_COMMANDS[] = {
     {"/帮助", "查看机器人能做什么、怎么用", false}, {"/总结", "总结群里最近的聊天要点", false},
     {"/翻译", "翻译引用的消息或后面的文字", false}, {"/搜索", "联网搜索并整理要点和来源", false},
     {"/画图", "按描述画图，仅限 Gemini 模型", false}, {"/表情", "根据聊天气氛发一张应景表情包", false},
-    {"/提醒", "定时提醒，例：10分钟后 开会", true},   {"/模型", "查看或切换 AI 模型和推理等级", true},
-    {"/新对话", "归档上下文，开启新对话", true},       {"/停止", "停止机器人正在做的事", true},
+    {"/提醒", "定时提醒，例：10分钟后 开会", true},   {"/模型", "查看或切换 AI 模型和推理等级", false},
+    {"/新对话", "归档上下文，开启新对话", false},       {"/停止", "停止机器人正在做的事", false},
 };
 const PanelCommand C2C_COMMANDS[] = {
     {"/帮助", "查看机器人能做什么、怎么用", false}, {"/模型", "查看或切换 AI 模型和推理等级", false},
@@ -59,6 +59,12 @@ bool is_help_command(const char *text) { return _stricmp(ttrim(text), "/help") =
 // Drawing needs Gemini (Antigravity's generate_image); Claude cannot draw.
 bool is_gemini_only_command(const char *text) {
   static const char *const w[] = {"/画图", NULL};
+  return starts_with_command(text, w);
+}
+
+// Task commands ask for a capability beyond plain chat; in groups they are whitelist-only.
+bool is_task_command(const char *text) {
+  static const char *const w[] = {"/总结", "/翻译", "/搜索", "/画图", "/表情", "/提醒", NULL};
   return starts_with_command(text, w);
 }
 
