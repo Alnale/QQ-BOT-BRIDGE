@@ -862,6 +862,10 @@ button:active:not(:disabled) {
   transform: scale(0.95);
   transition-duration: 0.1s;
 }
+/* the tabs answer a press with their glitch; a scale would squash the label and redraw it */
+.tabs button:active:not(:disabled) {
+  transform: none;
+}
 button:disabled {
   opacity: 0.38;
   cursor: default;
@@ -3543,7 +3547,22 @@ dialog[data-closing]::backdrop {
   color: var(--ink);
 }
 
-/* changing theme cross-fades the whole window (theme.ts, a view transition of snapshots) */
+/* changing theme in the main window (theme-morph.ts): the new colours run across the window behind
+   the front tearing the light open. Each element waits for the front (--morph-at, stamped on it), then
+   turns; gradients and frost cannot blend, so they change in a step as the front arrives. Only
+   colours: never opacity or transforms here (WebView2 156). */
+:root.theme-morphing *,
+:root.theme-morphing *::before,
+:root.theme-morphing *::after {
+  transition-property: color, background-color, border-color, outline-color, box-shadow, text-shadow, fill, stroke, text-decoration-color, caret-color, background-image, backdrop-filter !important;
+  transition-duration: 0.45s, 0.45s, 0.45s, 0.45s, 0.45s, 0.45s, 0.45s, 0.45s, 0.45s, 0.45s, 0.12s, 0.12s !important;
+  transition-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1) !important;
+  transition-delay: var(--morph-at, 0s) !important;
+  transition-behavior: allow-discrete !important;
+}
+
+/* elsewhere (the context window, or without WebGL) a change of theme cross-fades the whole window
+   (theme.ts, a view transition of snapshots) */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation-duration: 0.7s;
@@ -3768,4 +3787,549 @@ dialog[data-closing]::backdrop {
   .model-item-arrow {
     transition: none;
   }
+}
+
+/* ---- the update card (whatsnew.ts): all three themes swirled together behind the notes ---- */
+
+.whatsnew {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  perspective: 1400px;
+}
+.whatsnew-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 90% at 50% 45%, rgba(8, 6, 22, 0.35), rgba(4, 2, 12, 0.7));
+}
+/* the stage carries the arrival and the drain; the tilt leans toward the pointer every frame and
+   hands its angles down (--rx, --ry, in degrees) for the depth effects below */
+.whatsnew-stage {
+  position: relative;
+  width: min(580px, 100%);
+  transform-origin: 50% 50%;
+}
+.whatsnew-tilt {
+  --rx: 0;
+  --ry: 0;
+  position: relative;
+  will-change: transform;
+}
+/* the slab's thickness: copies of its outline stacked behind it, shifted toward the side turned away,
+   so that side shows an edge of dark glass; the last one casts the shadow */
+.whatsnew-edge {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-sheet);
+  background: linear-gradient(135deg, #cfc8f5, #3b2f86 38%, #1a1236 60%, #7a0f33);
+  filter: brightness(calc(1 - var(--i) * 0.55));
+  transform: translate(calc(var(--ry) * var(--i) * -0.42px), calc(var(--rx) * var(--i) * 0.42px + var(--i) * 1.5px));
+}
+.whatsnew-edge:first-child {
+  box-shadow:
+    calc(var(--ry) * -2px) calc(40px + var(--rx) * 2px) 110px -28px rgba(0, 0, 0, 0.85),
+    0 0 60px -10px rgba(140, 123, 255, 0.35);
+}
+.whatsnew-card {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  max-height: min(700px, calc(100vh - 56px));
+  overflow: hidden;
+  border-radius: var(--r-sheet);
+  color: #fff;
+  /* under the live liquid, and in place of it without WebGL: the three themes as three lights */
+  background:
+    radial-gradient(70% 80% at 12% 10%, #eceef8 0%, rgba(150, 130, 255, 0.55) 40%, transparent 70%),
+    radial-gradient(70% 80% at 92% 20%, #6a55f5 0%, rgba(11, 11, 26, 0.9) 60%, transparent 85%),
+    radial-gradient(90% 80% at 50% 100%, #e0205e 0%, #3a0414 45%, #060104 80%),
+    #0b0b1a;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.4);
+}
+.whatsnew-card > canvas {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+}
+/* the light on the glass: a broad glare and a streak that slide with the lean */
+.whatsnew-glare {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(70% 55% at calc(50% + var(--ry) * 3.5%) calc(40% - var(--rx) * 4%), rgba(255, 255, 255, 0.2), transparent 60%),
+    linear-gradient(110deg, transparent calc(30% + var(--ry) * 2.5%), rgba(255, 255, 255, 0.13) calc(42% + var(--ry) * 2.5%), transparent calc(54% + var(--ry) * 2.5%));
+  mix-blend-mode: plus-lighter;
+}
+/* an iridescent rim in the three themes' colours, turning with the lean */
+.whatsnew-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from calc(var(--ry) * 9deg - var(--rx) * 7deg + 200deg),
+    rgba(255, 255, 255, 0.9),
+    rgba(201, 192, 255, 0.5) 60deg,
+    rgba(140, 123, 255, 0.35) 120deg,
+    rgba(255, 77, 141, 0.6) 200deg,
+    rgba(255, 200, 46, 0.55) 255deg,
+    rgba(255, 255, 255, 0.9) 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  pointer-events: none;
+}
+/* a shade over the top, so the version reads over the pearl too */
+.whatsnew-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 220px;
+  z-index: -1;
+  background: linear-gradient(180deg, rgba(6, 4, 18, 0.5), rgba(6, 4, 18, 0.12) 70%, transparent);
+  pointer-events: none;
+}
+.whatsnew-hero {
+  transform: translate(calc(var(--ry) * 0.75px), calc(var(--rx) * -0.75px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 220px;
+  justify-content: flex-end;
+  padding: 26px 30px 20px;
+  text-shadow: 0 2px 12px rgba(4, 2, 12, 0.7), 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.whatsnew-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: auto;
+  padding: 6px 13px 6px 9px;
+  border-radius: 999px;
+  background: rgba(10, 8, 26, 0.42);
+  backdrop-filter: blur(14px) saturate(1.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  font: 650 12.5px/1 var(--sans);
+  letter-spacing: 0.04em;
+  text-shadow: none;
+}
+/* the three themes, one dot each, overlapping */
+.whatsnew-dots {
+  display: inline-flex;
+}
+.whatsnew-dots > i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px rgba(10, 8, 26, 0.7);
+}
+.whatsnew-dots > i + i {
+  margin-left: -4px;
+}
+.whatsnew-dots > i:nth-child(1) {
+  background: radial-gradient(circle at 35% 30%, #fff, #c9c0ff 70%);
+}
+.whatsnew-dots > i:nth-child(2) {
+  background: radial-gradient(circle at 35% 30%, #8c7bff, #1a1640 80%);
+}
+.whatsnew-dots > i:nth-child(3) {
+  background: radial-gradient(circle at 35% 30%, #ffc82e, #ff4d8d 45%, #5a0820 90%);
+}
+.whatsnew-version {
+  font: 760 58px/1 var(--figure);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.whatsnew-sub {
+  color: rgba(255, 255, 255, 0.82);
+  font: 550 14px/1.4 var(--sans);
+}
+.whatsnew-body {
+  transform: translate(calc(var(--ry) * 0.35px), calc(var(--rx) * -0.35px));
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 12px;
+  padding: 6px 20px;
+  overflow: auto;
+  border-radius: var(--r-panel);
+  background: linear-gradient(180deg, rgba(14, 10, 32, 0.5), rgba(8, 6, 20, 0.62));
+  backdrop-filter: blur(20px) saturate(1.7);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --scroll-inset: 14px;
+}
+.whatsnew-release {
+  padding: 14px 0;
+}
+.whatsnew-release + .whatsnew-release {
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+.whatsnew-release h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  font: 680 15px/1.35 var(--sans);
+}
+.whatsnew-tag {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: linear-gradient(100deg, rgba(236, 238, 248, 0.22), rgba(140, 123, 255, 0.3) 50%, rgba(255, 77, 141, 0.32));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  font: 650 12px/1.2 var(--figure);
+  font-variant-numeric: tabular-nums;
+}
+.whatsnew-release ul {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.whatsnew-release li {
+  position: relative;
+  padding-left: 18px;
+  color: rgba(240, 238, 255, 0.82);
+  font: 500 13.5px/1.6 var(--sans);
+}
+/* each point marked in one of the three themes' colours, in turn */
+.whatsnew-release li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d9d4ff;
+  box-shadow: 0 0 8px rgba(217, 212, 255, 0.8);
+}
+.whatsnew-release li:nth-child(3n + 2)::before {
+  background: #8c7bff;
+  box-shadow: 0 0 8px rgba(140, 123, 255, 0.9);
+}
+.whatsnew-release li:nth-child(3n)::before {
+  background: #ff4d8d;
+  box-shadow: 0 0 8px rgba(255, 200, 46, 0.9);
+}
+.whatsnew-none {
+  margin: 16px 0;
+  color: rgba(240, 238, 255, 0.82);
+}
+.whatsnew-foot {
+  transform: translate(calc(var(--ry) * 0.5px), calc(var(--rx) * -0.5px));
+  display: flex;
+  justify-content: flex-end;
+  padding: 14px 16px 16px;
+}
+.whatsnew-foot button.primary {
+  min-width: 120px;
+}
+
+/* ---- the login screen (login.ts): the way into the app; one card in the update card's look, the
+   three themes marbled inside it, over the window's own light ---- */
+
+/* display, not visibility, as for the intro (WebView2 156) */
+#app.login-open > :not(.aurora) {
+  display: none;
+}
+.login {
+  position: fixed;
+  inset: 0;
+  z-index: 66;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 28px;
+  perspective: 1600px;
+}
+.login-scrim {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(120% 95% at 50% 45%, rgba(8, 6, 22, 0.2), rgba(4, 2, 12, 0.62));
+}
+.login-stage {
+  position: relative;
+  width: min(940px, 100%);
+  transform-origin: 50% 50%;
+}
+.login-card {
+  max-height: none;
+}
+.login-flash {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0;
+  pointer-events: none;
+  background: radial-gradient(380px 200px at var(--fx, 50%) var(--fy, 50%), rgba(255, 214, 150, 0.8), rgba(255, 110, 60, 0.32) 42%, transparent 72%);
+  mix-blend-mode: plus-lighter;
+}
+.login-hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 170px;
+  padding: 24px 30px 20px;
+  text-shadow: 0 2px 12px rgba(4, 2, 12, 0.7), 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.login-hero .whatsnew-chip {
+  margin-bottom: auto;
+}
+.login-corner {
+  position: absolute;
+  top: 22px;
+  right: 22px;
+  display: flex;
+  gap: 8px;
+  text-shadow: none;
+}
+.login-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 760 40px/1.15 var(--sans);
+  letter-spacing: -0.01em;
+}
+.login-sub {
+  color: rgba(255, 255, 255, 0.82);
+  font: 550 13.5px/1.45 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.login-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 0 12px 12px;
+}
+@media (max-width: 820px) {
+  .login-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* the panels: dark frosted glass over the liquid, as the update card's notes */
+.login-panel {
+  min-width: 0;
+  padding: 16px 18px 18px;
+  border-radius: var(--r-panel);
+  background: linear-gradient(180deg, rgba(14, 10, 32, 0.46), rgba(8, 6, 20, 0.6));
+  backdrop-filter: blur(12px) saturate(1.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.login-panel h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font: 680 15px/1.35 var(--sans);
+}
+.login-count {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(100deg, rgba(236, 238, 248, 0.22), rgba(140, 123, 255, 0.3) 50%, rgba(255, 77, 141, 0.32));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  font: 650 12px/1.3 var(--figure);
+  font-variant-numeric: tabular-nums;
+}
+.login-count:empty {
+  display: none;
+}
+.login-field {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 11px;
+}
+.login-field > label {
+  color: rgba(240, 238, 255, 0.72);
+  font: 600 12.5px/1.2 var(--sans);
+  letter-spacing: 0.02em;
+}
+/* the wells, in dark glass whatever the theme: the card is the same in all three */
+.login-card input:not([type="checkbox"]) {
+  width: 100%;
+  height: 40px;
+  background: rgba(6, 4, 18, 0.5);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+.login-card input:not([type="checkbox"]):hover {
+  background: rgba(6, 4, 18, 0.6);
+}
+.login-card input:not([type="checkbox"]):focus {
+  background: rgba(6, 4, 18, 0.68);
+  box-shadow: inset 0 0 0 1.5px rgba(201, 192, 255, 0.85), 0 0 0 4px rgba(140, 123, 255, 0.3), 0 0 22px -4px rgba(255, 77, 141, 0.45);
+}
+.login-card input::placeholder {
+  color: rgba(240, 238, 255, 0.4);
+}
+.login-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 2px 0 14px;
+}
+.login-card .check {
+  color: rgba(240, 238, 255, 0.86);
+}
+.login-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.login-buttons button.primary {
+  min-width: 112px;
+}
+.login-msg {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: rgba(240, 238, 255, 0.75);
+  font: 550 12.5px/1.45 var(--sans);
+}
+.login-msg.ok {
+  color: #9cf5cf;
+}
+.login-msg.error {
+  color: #ffa3c2;
+}
+.login-card button:not(.primary) {
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  color: rgba(244, 242, 255, 0.92);
+}
+.login-card button:not(.primary):hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+.login-card button.danger {
+  color: #ffa3c2;
+}
+.login-card button.primary:disabled {
+  color: rgba(244, 242, 255, 0.7);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+.login-list {
+  display: grid;
+  gap: 8px;
+  max-height: 330px;
+  overflow: auto;
+  --scroll-inset: 6px;
+}
+.login-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+  transition: background-color 0.25s, box-shadow 0.25s;
+}
+.login-row:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+.login-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px rgba(201, 192, 255, 0.85);
+}
+.login-row.selected {
+  background: linear-gradient(100deg, rgba(236, 238, 248, 0.14), rgba(140, 123, 255, 0.22) 50%, rgba(255, 77, 141, 0.22));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.26);
+}
+/* each account's mark: the three themes turning round it */
+.login-avatar {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: conic-gradient(from 200deg, #eceef8, #c9c0ff, #8c7bff, #1a1640, #5a0820, #ff4d8d, #ffc82e, #eceef8);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.35), 0 4px 14px -6px rgba(0, 0, 0, 0.7);
+  color: #fff;
+  font: 720 16px/1 var(--sans);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+}
+.login-who {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.login-who > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.login-who > b {
+  font: 650 14px/1.35 var(--sans);
+}
+.login-who > span {
+  color: rgba(240, 238, 255, 0.62);
+  font: 500 12px/1.4 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.login-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.login-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(156, 245, 207, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(156, 245, 207, 0.35);
+  color: #9cf5cf;
+  font: 650 12px/1.2 var(--sans);
+}
+.login-empty,
+.login-note {
+  margin: 8px 0 0;
+  color: rgba(240, 238, 255, 0.62);
+  font: 500 12.5px/1.6 var(--sans);
+}
+.login-note {
+  margin-top: 12px;
+}
+/* the breakers that carry the window into the app, over everything; they fade in their own shader */
+.login-melt {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.sheet-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.sheet-head .sheet-actions + .note,
+.sheet-head .note + .sheet-actions {
+  margin-left: 0;
+}
+#botName {
+  cursor: pointer;
 }

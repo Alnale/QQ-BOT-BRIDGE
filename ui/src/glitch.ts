@@ -18,11 +18,11 @@ const clamp = (v: number) => Math.max(0, Math.min(1, v));
 const inset = (t: number, r: number, b: number, l: number) => `inset(${t.toFixed(1)}% ${r.toFixed(1)}% ${b.toFixed(1)}% ${l.toFixed(1)}%)`;
 
 // A band torn out of the element, as top / bottom insets in percent, or the whole of it. The
-// stronger the glitch, the more often a frame is torn.
-function tear(strength: number): [number, number] {
+// stronger the glitch, the more often a frame is torn. `least` is the smallest band, in percent.
+function tear(strength: number, least = 14): [number, number] {
   if (Math.random() > 0.25 + 0.7 * strength) return [0, 0];
-  const top = rand(0, 78);
-  const height = rand(14, 62);
+  const height = rand(least, Math.max(least, 62));
+  const top = rand(0, 100 - height);
   return [top, Math.max(0, 100 - top - height)];
 }
 
@@ -99,7 +99,9 @@ export function channels(el: HTMLElement, mode: 'in' | 'out' | 'burst', ms: numb
     const strength =
       peak * (mode === 'in' ? (1 - p) ** 1.3 : mode === 'out' ? (p < 0.3 ? 1 : 1 - (p - 0.3) / 0.7) : Math.sin(Math.PI * p));
     const last = i === n;
-    const [mt, mb] = mode === 'in' && p < 0.35 ? tear(1) : strength > 0.55 && Math.random() < 0.4 ? tear(strength) : [0, 0];
+    // the text itself only ever loses a wide band (at least half of it): a thin one reads as the words
+    // squashed flat rather than torn
+    const [mt, mb] = mode === 'in' && p < 0.35 ? tear(1, 50) : strength > 0.55 && Math.random() < 0.4 ? tear(strength, 50) : [0, 0];
     main.push({
       offset: p,
       transform: last ? 'none' : `translateX(${jitter(3 * strength).toFixed(1)}px) skewX(${jitter(9 * strength).toFixed(1)}deg)`,
@@ -118,7 +120,9 @@ export function channels(el: HTMLElement, mode: 'in' | 'out' | 'burst', ms: numb
       });
     }
   }
-  const opts: KeyframeAnimationOptions = { duration: ms, delay, fill: 'backwards' };
+  // No backwards fill: while it waits to start, the text is shown as it is. Holding the first frame
+  // through the delay froze the words as a thin torn sliver for a third of a second after the click.
+  const opts: KeyframeAnimationOptions = { duration: ms, delay };
   el.animate(main, opts);
   el.animate(a, { ...opts, pseudoElement: '::before' });
   el.animate(b, { ...opts, pseudoElement: '::after' });

@@ -260,6 +260,81 @@ void main(){
   gl_FragColor = vec4(clamp(d, -.6, .6), 0., 1.);
 }`;
 
+// A change of theme (theme-morph.ts): the window as it was, copied before the change, laid over the
+// new field and torn open from the point the theme was picked at. For a moment the old world is drawn
+// in toward that point; then the new one bursts out of it behind a ragged front that throws the old
+// world ahead of itself, splits its colours, and leaves flakes of it behind that come apart. Into
+// 熔流 the old world chars and reddens before the metal reaches it and the flakes burn at their edges;
+// into the gas it lights up instead and goes to wisps. The rim of the front is a hot core in a broad
+// glow of the new theme's colours, throwing sparks; on the light theme it is laid over, not added,
+// so it still shows on a pale ground. Everything is in window heights from the origin.
+const MORPH = `
+precision highp float;
+uniform sampler2D uOld;
+uniform vec2 uRes;
+uniform vec2 uO;
+uniform float uR;
+uniform float uPinch;
+uniform float uFlash;
+uniform float uT;
+uniform float uEnd;
+uniform float uBurn;
+uniform float uOver;
+uniform vec3 uCore;
+uniform vec3 uOuter;
+uniform vec3 uTint;
+${NOISE}
+vec3 old(vec2 d, vec2 split, float aspect){
+  vec2 k = vec2(1. / aspect, 1.);
+  vec2 u = uO + d * k;
+  vec2 c = split * k;
+  return vec3(texture2D(uOld, u - c).r, texture2D(uOld, u).g, texture2D(uOld, u + c).b);
+}
+void main(){
+  float aspect = uRes.x / uRes.y;
+  vec2 d = (gl_FragCoord.xy / uRes - uO) * vec2(aspect, 1.);
+  float dist = length(d) + 1e-5;
+  vec2 n = d / dist;
+  float grow = min(1., uR * 2.2);
+  // the front: broad lobes drifting round it, and finer fingers on them
+  float rag = (fbm(n * 1.7 + d * 1.2 + vec2(uT * .3, -uT * .2)) - .5) * .36 * grow
+            + (noise(d * 11. + n * 3. - uT * 1.6) - .5) * .07 * grow;
+  float s = dist - uR - rag;
+  float ahead = max(s, 0.);
+  float behind = max(-s, 0.);
+  // the old world: pulled in toward the burst at first, then thrown ahead of the front, its colours split
+  float pull = uPinch * .2 * exp(-dist * dist / .12) * dist / (dist + .04);
+  float shove = .085 * exp(-ahead / .06) * grow;
+  float split = .016 * exp(-ahead / .05) * grow + uPinch * .008;
+  vec3 o = old(d + n * (pull - shove), n * split, aspect);
+  float near = exp(-ahead / .09) * grow;
+  // into 熔流 it chars before the metal reaches it; into the gas it lights up in the rim's colours
+  vec3 charred = o * mix(vec3(1.), vec3(.6, .2, .12), near) * (1. - .5 * near);
+  vec3 lit = o + (uOuter * .5 + uTint * .3) * near * .55;
+  o = mix(lit, charred, uBurn);
+  // where the old world still is: ahead of the front, and in flakes it leaves behind
+  float edge = mix(.03, .007, uBurn);
+  float m = smoothstep(-edge, edge, s);
+  float f = noise(d * mix(8., 22., uBurn) + n * uT * 1.5) * .65 + noise(d * mix(20., 48., uBurn) - uT) * .35;
+  float flake = smoothstep(.6, .74, f - behind * mix(3.2, 7., uBurn)) * (1. - m) * (1. - uEnd);
+  float flakeRim = flake * (1. - flake) * 4.;
+  m = max(m, flake * mix(.75, 1., uBurn));
+  // the rim: a hot core in a broad glow that turns between the new theme's colours, and sparks
+  float core = exp(-s * s / .00014) * grow;
+  float glow = (exp(-abs(s) / .05) * .7 + exp(-abs(s) / .22) * .22) * grow;
+  float a = atan(n.y, n.x);
+  float sp = noise(vec2(a * 46., (dist - uT * .55) * 22.));
+  float spark = smoothstep(.8, .96, sp) * exp(-behind / .03) * exp(-ahead / .14) * grow;
+  vec3 hue2 = mix(uOuter, uTint, .5 + .5 * sin(a * 3. + uT * 2.4));
+  vec3 rim = uCore * (core * 1.25 + spark * 1.5) + hue2 * glow + mix(uOuter, uCore, uBurn * .6) * flakeRim * (.5 + .9 * uBurn);
+  // the burst at the origin
+  rim += (uCore * exp(-dist * dist / .005) + uOuter * .55 * exp(-dist * dist / .07)) * uFlash;
+  rim *= 1. - uEnd;
+  float ra = clamp(max(core, max(glow * .75, spark)), 0., 1.) * uOver * (1. - uEnd);
+  vec3 col = o * m * (1. - ra) + rim;
+  gl_FragColor = vec4(col, m + ra * (1. - m));
+}`;
+
 type Vec4 = [number, number, number, number];
 // where each page sits in the gas: x, y, hue turn, angle the light comes from, how much gas
 type Scene = [number, number, number, number, number];
@@ -297,6 +372,29 @@ let frame = 0;
 let target: Scene = [...SCENES.sessions];
 const pos: Scene = [...SCENES.sessions];
 const vel: Scene = [0, 0, 0, 0, 0];
+
+// the change of theme running now (see MORPH)
+type RGB = [number, number, number];
+interface Morph {
+  x: number; // the origin, uv (y up)
+  y: number;
+  t0: number;
+  rmax: number; // window heights: past the farthest corner, ragged edge and glow included
+  burn: number;
+  over: number;
+  core: RGB;
+  outer: RGB;
+  tint: RGB;
+}
+let morph: Morph | null = null;
+let morphProg: WebGLProgram | null = null;
+let mloc: Record<string, WebGLUniformLocation | null> = {};
+let oldTex: WebGLTexture | null = null;
+// the timeline: the in-draw, then the front spreading out (fast, slowing toward the corners)
+export const MORPH_PINCH = 0.15;
+export const MORPH_SPREAD = 1.35;
+const MORPH_POW = 2.4;
+const MORPH_END = 0.25; // the last flakes and the glow fade out over this, after the front has gone
 
 // the wake field, ping-ponged between two half-float targets
 let wake: { tex: WebGLTexture; fb: WebGLFramebuffer }[] = [];
@@ -460,12 +558,75 @@ function drawFluid(dt: number): void {
   fluid.render(canvas.width, canvas.height, fluidLook);
 }
 
+// Where the change of theme is now, or null when there is none (it ends itself here). Under 熔流's
+// fluid the front also shoves the liquid outward as it goes, so the metal pours in behind it.
+let morphFlood = false;
+interface MorphFrame {
+  m: Morph;
+  t: number;
+  r: number;
+  pinch: number;
+  flash: number;
+  end: number;
+}
+function morphFrame(): MorphFrame | null {
+  if (!morph) return null;
+  const t = (performance.now() - morph.t0) / 1000;
+  const u = Math.min(1, Math.max(0, (t - MORPH_PINCH) / MORPH_SPREAD));
+  if (t > MORPH_PINCH + MORPH_SPREAD + MORPH_END) {
+    morph = null;
+    if (morphFlood) fluid?.flood(null);
+    morphFlood = false;
+    return null;
+  }
+  const r = morph.rmax * (1 - Math.pow(1 - u, MORPH_POW));
+  const pinch = t < MORPH_PINCH ? Math.sin((t / MORPH_PINCH) * (Math.PI / 2)) : Math.exp(-(t - MORPH_PINCH) * 14);
+  const flash = t < MORPH_PINCH ? (t / MORPH_PINCH) ** 2 : Math.exp(-(t - MORPH_PINCH) * 4.5);
+  const end = Math.min(1, Math.max(0, (t - MORPH_PINCH - MORPH_SPREAD * 0.8) / (MORPH_SPREAD * 0.2 + MORPH_END)));
+  if (fluid && u > 0) {
+    fluid.flood({ x: morph.x, y: morph.y, r, dir: 1, paint: 0, push: 4200 * (1 - u) ** 2, swirl: 0 });
+    morphFlood = true;
+  }
+  return { m: morph, t, r, pinch, flash, end };
+}
+
+function drawMorph(f: MorphFrame): void {
+  if (!gl || !canvas || !morphProg) return;
+  const { m } = f;
+  gl.useProgram(morphProg);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, oldTex);
+  gl.uniform1i(mloc.uOld, 0);
+  gl.uniform2f(mloc.uRes, canvas.width, canvas.height);
+  gl.uniform2f(mloc.uO, m.x, m.y);
+  gl.uniform1f(mloc.uR, f.r);
+  gl.uniform1f(mloc.uPinch, f.pinch);
+  gl.uniform1f(mloc.uFlash, f.flash);
+  gl.uniform1f(mloc.uT, f.t);
+  gl.uniform1f(mloc.uEnd, f.end);
+  gl.uniform1f(mloc.uBurn, m.burn);
+  gl.uniform1f(mloc.uOver, m.over);
+  gl.uniform3f(mloc.uCore, ...m.core);
+  gl.uniform3f(mloc.uOuter, ...m.outer);
+  gl.uniform3f(mloc.uTint, ...m.tint);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.disable(gl.BLEND);
+}
+
 function draw(dt = 0): void {
   if (!gl || !canvas) return;
-  if (fluid) {
-    drawFluid(dt);
-    return;
-  }
+  const m = morphFrame();
+  if (fluid) drawFluid(dt);
+  else drawGas(dt);
+  if (m) drawMorph(m);
+}
+
+function drawGas(dt: number): void {
+  if (!gl || !canvas) return;
   const burst = burstNow();
   const live = wake.length === 2;
   if (live && dt > 0) {
@@ -519,7 +680,7 @@ function tick(now: number): void {
   let travel = 0;
   for (let i = 0; i < 5; i++) travel += Math.abs(target[i] - pos[i]) + Math.abs(vel[i]) * 0.2;
   // the fluid never rests: it is always stepped at the full frame rate
-  const moving = !!fluid || kick > 0.01 || travel > 0.002 || burstAt >= 0 || ptrSpeed > 0.02 || wakeEnergy > 0.003;
+  const moving = !!fluid || !!morph || kick > 0.01 || travel > 0.002 || burstAt >= 0 || ptrSpeed > 0.02 || wakeEnergy > 0.003;
   // calm: every other frame is enough for a slow flow
   if (!moving && ++frame % 2) return;
   const step = moving ? dt : dt * 2;
@@ -718,6 +879,83 @@ export function auroraKick(d: number, from?: DOMRect, gold = true): boolean {
   burstAt = performance.now();
   start();
   return true;
+}
+
+// The window's change of theme (theme-morph.ts). Copies the field as it is now, runs apply (which
+// changes the theme and with it the field: see onTheme in initAurora), and tears the copy open from
+// (x, y), in window pixels (see MORPH). apply is told how far the front will travel, in window
+// heights, so the glass can keep time with it (morphArrival). Returns false, having applied nothing,
+// when there is no live field to draw it on.
+export function auroraMorph(x: number, y: number, apply: (rmax: number) => void): boolean {
+  if (!gl || !canvas || !running || still()) return false;
+  if (!morphProg) {
+    if (!vertShader) return false;
+    try {
+      morphProg = program(gl, vertShader, MORPH);
+    } catch (e) {
+      console.warn('aurora: no morph', e);
+      return false;
+    }
+    mloc = {};
+    for (const u of ['uOld', 'uRes', 'uO', 'uR', 'uPinch', 'uFlash', 'uT', 'uEnd', 'uBurn', 'uOver', 'uCore', 'uOuter', 'uTint']) mloc[u] = gl.getUniformLocation(morphProg, u);
+    oldTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, oldTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+  // the window as it looks now (a change still running included, so a quick second pick never
+  // flashes), copied straight off the drawing buffer while it still holds the fresh frame
+  draw();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, oldTex);
+  gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGB, 0, 0, canvas.width, canvas.height, 0);
+
+  const aspect = innerWidth / innerHeight;
+  const ox = x / innerWidth;
+  const oy = 1 - y / innerHeight;
+  const far = Math.max(...[[0, 0], [1, 0], [0, 1], [1, 1]].map(([cx, cy]) => Math.hypot((cx - ox) * aspect, cy - oy)));
+  const rmax = far + 0.42; // past the corner with the ragged edge, the glow and the flakes behind it
+  const m: Morph = { x: ox, y: oy, t0: performance.now(), rmax, burn: 0, over: 0, core: [1, 1, 1], outer: [1, 1, 1], tint: [1, 1, 1] };
+  morph = m;
+  if (morphFlood) fluid?.flood(null);
+  morphFlood = false;
+  apply(rmax);
+
+  // the rim in the new theme's colours
+  const rgb = (v: string): RGB => {
+    const c = color(v);
+    return [c[0], c[1], c[2]];
+  };
+  const now = theme();
+  if (now === 'molten') {
+    const au = rgb('--aurora-gold');
+    Object.assign(m, { burn: 1, over: 0, core: [1, 0.92, 0.66], outer: au[0] + au[1] + au[2] > 0 ? au : [1, 0.78, 0.18], tint: rgb('--aurora-2') });
+  } else if (now === 'dark') {
+    Object.assign(m, { burn: 0, over: 0, core: [0.95, 0.93, 1], outer: rgb('--aurora-1'), tint: rgb('--aurora-2') });
+  } else {
+    Object.assign(m, { burn: 0, over: 0.6, core: rgb('--accent'), outer: rgb('--aurora-1'), tint: rgb('--aurora-2') });
+  }
+  // the timeline starts once the new field is ready (building the fluid takes a moment)
+  m.t0 = performance.now();
+  kick = 1;
+  if (!fluid) {
+    // the gas: a vortex turns at the origin
+    burstGold = false;
+    burstDir = Math.random() < 0.5 ? -1 : 1;
+    burstCentre = [(ox - 0.5) * aspect, oy - 0.5];
+    burstAt = m.t0;
+  }
+  draw();
+  return true;
+}
+
+// When the change of theme's front reaches r window heights from its origin, in seconds from its start.
+export function morphArrival(r: number, rmax: number): number {
+  const v = Math.min(1, Math.max(0, r / rmax));
+  return MORPH_PINCH + MORPH_SPREAD * (1 - Math.pow(1 - v, 1 / MORPH_POW));
 }
 
 // The help page's flood (help-cast.ts) while 熔流's fluid is running; null without it, or under reduced

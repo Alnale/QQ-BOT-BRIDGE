@@ -74,8 +74,9 @@ export function api<T>(path: string, body?: unknown): Promise<Reply<T>> {
   return request<T>({ kind: 'api', method: body === undefined ? 'GET' : 'POST', path, body });
 }
 
-export function transferCredentials<T>(action: 'export' | 'import', password: string): Promise<Reply<T>> {
-  return request<T>({ kind: 'credentials-transfer', action, password });
+// extra: { signIn, remember, autoLogin } signs in with the imported account (the login screen)
+export function transferCredentials<T>(action: 'export' | 'import', password: string, extra: Record<string, unknown> = {}): Promise<Reply<T>> {
+  return request<T>({ ...extra, kind: 'credentials-transfer', action, password });
 }
 
 export function botAction(action: 'start' | 'stop' | 'restart'): Promise<Reply<{ ok: boolean; error?: string }>> {

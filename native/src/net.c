@@ -567,6 +567,9 @@ char *http_query(const HttpIn *req, const char *name) {
 
 static void conn_task(void *p) {
   Conn *c = p;
+  DWORD ioTimeout = 30000;
+  setsockopt(c->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ioTimeout, sizeof ioTimeout);
+  setsockopt(c->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ioTimeout, sizeof ioTimeout);
   HttpIn req = {0};
   req.sock = c->sock;
   if (read_request(c->sock, &req)) {

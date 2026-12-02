@@ -47,21 +47,31 @@ function apply(): void {
   for (const fn of listeners) fn(t);
 }
 
-// A change of theme cross-fades the whole window (a view transition: snapshots, so nothing under it
-// is animated); without view transitions, or under reduced motion, it simply changes.
-function change(next: ThemePref): void {
+// The main window's own change of theme (theme-morph.ts registers it): it is handed the change to
+// make and the point it starts from, and answers false when it cannot run.
+export type ThemeMorph = (apply: () => void, from?: { x: number; y: number }) => boolean;
+let morph: ThemeMorph | null = null;
+export function setThemeMorph(fn: ThemeMorph): void {
+  morph = fn;
+}
+
+// A change of theme bursts out of the point it was picked at (theme-morph.ts); where that cannot run
+// it cross-fades the whole window (a view transition: snapshots, so nothing under it is animated);
+// without either, or under reduced motion, it simply changes.
+function change(next: ThemePref, from?: { x: number; y: number }): void {
   pref = next;
   document.documentElement.dataset.themePref = next;
-  const before = current;
+  if (current === theme() || matchMedia('(prefers-reduced-motion: reduce)').matches) return apply();
+  if (morph?.(apply, from)) return;
   const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
-  if (before !== theme() && doc.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) doc.startViewTransition(apply);
+  if (doc.startViewTransition) doc.startViewTransition(apply);
   else apply();
 }
 
-// The user picked a theme: show it and tell the host to keep it.
-export function setThemePref(next: ThemePref, save: (p: ThemePref) => void): void {
+// The user picked a theme (at the point from, in window pixels): show it and tell the host to keep it.
+export function setThemePref(next: ThemePref, save: (p: ThemePref) => void, from?: { x: number; y: number }): void {
   if (!valid(next) || next === pref) return;
-  change(next);
+  change(next, from);
   save(next);
 }
 
@@ -113,5 +123,5 @@ export function holdTheme(on: boolean, keep?: ThemePref): void {
 
 export function initTheme(): void {
   apply();
-  system.addEventListener('change', () => pref === 'system' && apply());
+  system.addEventListener('change', () => pref === 'system' && change('system'));
 }

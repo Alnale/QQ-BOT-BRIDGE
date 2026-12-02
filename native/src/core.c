@@ -767,7 +767,11 @@ bool clear_model_lock(const char *chatKey, const char *onlyClient, char **wasCli
   if (wasClient) *wasClient = xstrdup(name);
   jv_del(chat, "modelLock");
   jv_setn(chat, "updatedAt", (double)now_ms());
-  return state_commit(s);
+  if (!state_commit(s)) {
+    if (wasClient) { free(*wasClient); *wasClient = NULL; }
+    return false;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -907,6 +911,16 @@ bool state_commit(Jv *s) {
   // Reply counters moved to reply-ledger.json; drop the old copy once the ledger exists.
   if (jv_has(s, "msgSeq") && jv_truthy(jv_get(s, "msgSeq")) && file_exists(ledger_file())) jv_del(s, "msgSeq");
   prune_by_age(jv_get(s, "msgIdxMap"), "ts", 400, 14LL * 24 * 60 * 60 * 1000);
+  Jv *chats = jv_get(s, "chats");
+  for (size_t i = 0; jv_is(chats, JV_OBJ) && i < chats->len; i++) {
+    prune_object_cap(jv_get(chats->items[i], "memberNames"), 500);
+    prune_object_cap(jv_get(chats->items[i], "memberMap"), 500);
+  }
+  Jv *subs = jv_get(s, "qqSubscriptions");
+  if (jv_is(subs, JV_OBJ)) {
+    prune_object_cap(subs, 500);
+    for (size_t i = 0; i < subs->len; i++) prune_object_cap(subs->items[i], 200);
+  }
   bool saved = json_write_atomic(state_file(), s);
   if (saved) {
     jv_free(g_stateCache);
@@ -1218,6 +1232,15 @@ static bool outbox_queue(const char *chatKey, const char *text, const char *send
   jv_push(list, e);
   while (list->len > 3) jv_free(jv_remove(list, 0));
   jv_set(data, chatKey, list);
+  // Drop stale (>24h) entries from inactive chats so outbox.json does not grow forever.
+  for (size_t i = data->len; i-- > 0;) {
+    if (str_eq(data->keys[i], chatKey)) continue;
+    Jv *other = data->items[i];
+    if (!jv_is(other, JV_ARR)) { jv_del(data, data->keys[i]); continue; }
+    for (size_t j = other->len; j-- > 0;)
+      if (jv_getn(other->items[j], "at", 0) <= cutoff) jv_free(jv_remove(other, j));
+    if (!other->len) jv_del(data, data->keys[i]);
+  }
   bool saved = json_write_atomic(outbox_file(), data);
   jv_free(data);
   flock_release(l);

@@ -67,12 +67,15 @@ static int dev_main(int argc, char **argv) {
     size_t n;
     char *text = read_stdin(&n);
     Jv *v = jv_parsen(text, n);
+    free(text);
     if (!v) {
       fputs("PARSE ERROR", stdout);
       return 1;
     }
     char *s = jv_stringify(v, argc >= 2 ? atoi(argv[1]) : 2);
     fputs(s, stdout);
+    free(s);
+    jv_free(v);
     return 0;
   }
   if (argc >= 1 && strcmp(argv[0], "jsnum") == 0) {
@@ -84,6 +87,7 @@ static int dev_main(int argc, char **argv) {
       jv_fmt_num(strtod(line, NULL), out);
       printf("%s\n", out);
     }
+    free(text);
     return 0;
   }
   fputs("dev: json [indent] | jsnum\n", stderr);
@@ -96,6 +100,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int show) {
   wchar_t **argvW = CommandLineToArgvW(GetCommandLineW(), &argcW);
   char **argv = xcalloc((size_t)argcW + 1, sizeof *argv);
   for (int i = 0; i < argcW; i++) argv[i] = w_to_u8(argvW[i]);
+  LocalFree(argvW);
   const char *cmd = argcW > 1 ? argv[1] : "";
 
   rt_init();

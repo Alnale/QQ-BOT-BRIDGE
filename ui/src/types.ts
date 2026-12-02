@@ -15,6 +15,8 @@ export interface HostState {
   autostart?: boolean;
   theme?: string; // the theme preference kept by the host (theme.ts)
   introDone?: boolean; // whether the first-run intro has been completed
+  seenVersion?: string;
+  signedIn?: boolean; // an account is signed in this run (login.ts) // the last version whose update notes were shown (whatsnew.ts), "" before any
 }
 
 export interface ClientInfo {

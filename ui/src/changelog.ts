@@ -1,0 +1,91 @@
+// What each release changed, in the words the update card shows (whatsnew.ts) after the app has updated
+// itself. The exe carries its own notes, so the card works offline and needs nothing from GitHub.
+// Newest first. A release adds its entry here (CLAUDE.md › Releases); a version with no entry still
+// gets the card, with a line saying it was updated.
+
+export interface Release {
+  version: string; // X.Y.Z, as in native/src/version.h
+  date: string;
+  title: string;
+  items: string[];
+}
+
+export const CHANGELOG: Release[] = [
+  {
+    version: '2.4.0',
+    date: '2026-12',
+    title: '登录页、多账号与主题切换',
+    items: [
+      '新增登录页：不登录就进不了程序，支持保存多个账号，每个账号的 AppID、AppSecret 和主人 OpenID 分开加密保存',
+      '支持记住密码和自动登录；开启自动登录后，启动时可以随时取消',
+      '登录页可以直接导入加密的凭证备份登录',
+      '选中 AppID、再选中密码，三个主题会一步步互相侵蚀；登录时火线蔓延全屏，再烧穿露出主界面',
+      '点左上角的机器人名字，或在 设置 › QQ 机器人接入 里，可以切换账号或退出登录',
+      '切换主题时，新主题从你点下的主题卡里炸开：极光被撕开、烧焦，熔流顺着前沿涌进来，界面随着波前一路换色',
+      '自动更新后再打开，会弹出这张卡片，告诉你这次更新了什么',
+      '设置 › 软件更新 里可以随时再看本版本的更新内容',
+    ],
+  },
+  {
+    version: '2.3.1',
+    date: '2026-12',
+    title: 'DeepSeek Harness 修复',
+    items: ['修复 DeepSeek Harness 后端的若干问题', '常驻进程卡片会随窗口宽度自适应排布'],
+  },
+  {
+    version: '2.3.0',
+    date: '2026-12',
+    title: 'DeepSeek Harness 与推理档位',
+    items: [
+      '新增 DeepSeek Harness 原生后端',
+      '鼠标悬停即可选择模型的推理档位',
+      '首次启动的引导看完就不会再出现（记录在数据目录里）',
+      '自我更新不再被后台运行的伴随进程卡住',
+    ],
+  },
+  {
+    version: '2.2.0',
+    date: '2026-11',
+    title: '在应用里接入 QQ',
+    items: [
+      '设置 › QQ 机器人接入：直接在窗口里填写、验证并保存 AppID / AppSecret，凭据按 Windows 用户加密保存',
+      '可以导出 / 导入带密码的凭据备份，把机器人搬到另一台电脑',
+      '首次引导更顺滑：每张卡片保持自己的主题，最后一张展开成主窗口',
+    ],
+  },
+  {
+    version: '2.1.0',
+    date: '2026-11',
+    title: '熔流主题',
+    items: [
+      '设置 › 外观 可选 跟随系统 / 浅色 / 深色 / 熔流',
+      '熔流的背景是实时 GPU 流体：赤红与亮粉的大理石纹，鼠标可以推动液体',
+      '帮助页以液态玻璃水滴的方式打开和收回',
+      '允许的群里所有成员都可以聊天',
+    ],
+  },
+];
+
+// "v2.3.1" or "2.3.1" as three numbers, or null.
+export function parseVersion(v: string | undefined | null): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec((v ?? '').trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+export function compareVersions(a: [number, number, number], b: [number, number, number]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
+// The releases after `since` up to and including `current`, newest first (at most four); just the
+// current one when `since` is unknown.
+export function releasesBetween(since: string | null, current: string): Release[] {
+  const to = parseVersion(current);
+  if (!to) return [];
+  const from = parseVersion(since);
+  return CHANGELOG.filter((r) => {
+    const v = parseVersion(r.version);
+    if (!v || compareVersions(v, to) > 0) return false;
+    return from ? compareVersions(v, from) > 0 : compareVersions(v, to) === 0;
+  }).slice(0, 4);
+}

@@ -5,6 +5,7 @@ import { confirmDialog, h } from './util.ts';
 import { reduced, SPRING_SOFT } from './motion.ts';
 import { setThemePref, themePref, THEME_PREFS, type ThemePref } from './theme.ts';
 import { openIntro } from './intro.ts';
+import { showWhatsNew } from './whatsnew.ts';
 
 // 外观: the four themes as tiles, each with a little picture of itself.
 const THEME_TEXT: Record<ThemePref, [string, string]> = {
@@ -16,20 +17,37 @@ const THEME_TEXT: Record<ThemePref, [string, string]> = {
 const themeTiles = THEME_PREFS.map((pref) =>
   h(
     'button',
-    { class: 'theme-pick', type: 'button', role: 'radio', 'data-pick': pref, onclick: () => pickTheme(pref) },
+    { class: 'theme-pick', type: 'button', role: 'radio', 'data-pick': pref, onclick: (e: MouseEvent) => pickTheme(pref, e.currentTarget as HTMLElement) },
     h('span', { class: 'theme-swatch', 'data-swatch': pref, 'aria-hidden': 'true' }, h('i'), h('i')),
     h('span', { class: 'theme-name' }, THEME_TEXT[pref][0]),
     h('span', { class: 'theme-note' }, THEME_TEXT[pref][1]),
   ),
 );
 
-function pickTheme(pref: ThemePref): void {
-  setThemePref(pref, (p) => post({ kind: 'theme', theme: p }));
-  showThemePick();
+// The new theme bursts out of the tile's little picture (theme-morph.ts), and the picture bounces (only
+// the picture: scaling the tile's words would make them re-render when it ends).
+// 切换账号 and 退出登录 lead to the login screen (login.ts, wired by main.ts)
+let accountActions: { switchAccount(): void; signOut(): Promise<boolean> } | null = null;
+export function setAccountActions(a: typeof accountActions): void {
+  accountActions = a;
+}
+const btnSwitchAccount = h('button', { class: 'small', type: 'button', onclick: () => accountActions?.switchAccount() }, '切换账号');
+const btnSignOut = h('button', { class: 'small danger', type: 'button', onclick: () => void accountActions?.signOut() }, '退出登录');
+
+function pickTheme(pref: ThemePref, tile?: HTMLElement): void {
+  const swatch = tile?.querySelector('.theme-swatch')?.getBoundingClientRect();
+  const from = swatch && { x: swatch.left + swatch.width / 2, y: swatch.top + swatch.height / 2 };
+  const changes = pref !== themePref();
+  // mark the pick first: the theme wave holds every text colour it finds when it starts (theme-morph.ts),
+  // so the picked tile's own look must already be in place
+  showThemePick(pref);
+  setThemePref(pref, (p) => post({ kind: 'theme', theme: p }), from);
+  const pic = tile?.querySelector<HTMLElement>('.theme-swatch');
+  if (changes && pic && !reduced.matches)
+    pic.animate([{ transform: 'scale(0.9)' }, { transform: 'scale(1.045)', offset: 0.45 }, { transform: 'none' }], { duration: 620, easing: SPRING_SOFT, composite: 'add' });
 }
 
-function showThemePick(): void {
-  const now = themePref();
+function showThemePick(now: ThemePref = themePref()): void {
   for (const tile of themeTiles) tile.setAttribute('aria-checked', String(tile.dataset.pick === now));
 }
 
@@ -47,6 +65,7 @@ type UpdateState = { version: string; state: string; automatic: boolean; pending
 const updateText = h('span', { class: 'msg', role: 'status' });
 const updateVersion = h('span', { class: 'note' });
 const updateCheck = h('button', { disabled: true, onclick: () => updateAction({ action: 'check' }) }, '检查并下载更新');
+const updateNotes = h('button', { class: 'ghost', type: 'button', onclick: () => app.host && showWhatsNew(app.host.version, null) }, '本版更新内容');
 const updateAutomatic = h('input', { type: 'checkbox', disabled: true, onchange: () => updateAction({ action: 'settings', automatic: updateAutomatic.checked }) });
 let updatePoll = 0;
 let updateRequest = 0;
@@ -112,7 +131,7 @@ export function initSettings(root: HTMLElement): void {
         h(
           'section',
           null,
-          h('div', { class: 'sheet-head' }, h('h2', null, 'QQ 机器人接入'), credSource),
+          h('div', { class: 'sheet-head' }, h('h2', null, 'QQ 机器人接入'), credSource, h('span', { class: 'sheet-actions' }, btnSwitchAccount, btnSignOut)),
           h(
             'form',
             { class: 'credentials-form', autocomplete: 'off', onsubmit: (e: SubmitEvent) => { e.preventDefault(); void submitCredentials('save'); } },
@@ -149,7 +168,7 @@ export function initSettings(root: HTMLElement): void {
           null,
           h('div', { class: 'sheet-head' }, h('h2', null, '软件更新'), updateVersion),
           h('label', { class: 'check' }, updateAutomatic, '自动检查并下载 GitHub 正式版'),
-          h('div', { class: 'row-buttons' }, updateCheck, updateText),
+          h('div', { class: 'row-buttons' }, updateCheck, updateNotes, updateText),
           h('p', { class: 'note foot' }, '下载完成后，会在正常退出 QQ Bot 时安装。下次打开即使用新版本。'),
         ),
         h(

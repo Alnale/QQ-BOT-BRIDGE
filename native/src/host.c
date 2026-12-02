@@ -11,6 +11,7 @@
 // PostMessage. Page messages carry the page generation, so answers for a page that has since reloaded
 // are dropped.
 #define COBJMACROS
+#include "accounts.h"
 #include "backend.h"
 #include "cli.h"
 #include "base.h"
@@ -123,6 +124,10 @@ static void notify_ui(const char *title, const char *text) {
 
 // ---------- the bot's state, for the tray and the page header ----------
 
+// Signed in on the login screen this run (or automatically at start-up): the window shows the app
+// itself only then. Signing out stops the bot and brings the login screen back.
+static volatile bool g_signedIn;
+
 static bool needs_credentials(void) {
   const Config *cfg = config_load();
   return !*cfg->appId || !*cfg->appSecret;
@@ -147,6 +152,7 @@ static char *host_state_json(void) {
   jv_sets(o, "version", GATEWAY_VERSION);
   jv_sets(o, "dataDir", DATA_DIR);
   jv_setb(o, "needsCredentials", needs_credentials());
+  jv_setb(o, "signedIn", g_signedIn);
   char *out = jv_stringify(o, 0);
   jv_free(o);
   jv_free(st);
@@ -190,10 +196,14 @@ static void boot_task(void *unused) {
   (void)unused;
   console_init();
   char *why = NULL;
-  if (!needs_credentials() && !gateway_bot_start(&why)) {
+  // automatic sign-in (accounts.c): the bot starts as it always did; without it, the login screen
+  // waits for the owner and the bot with it
+  bool autoLogin = accounts_boot();
+  if (autoLogin && !needs_credentials() && !gateway_bot_start(&why)) {
     g_startError = xstrdup(why);
     notify_ui("机器人没有启动", why);
   }
+  g_signedIn = autoLogin && !needs_credentials();
   gateway_boot();
   update_boot();
   g_booted = true;
@@ -235,6 +245,33 @@ static int save_credentials(const Jv *body, Jv **out) {
   return status;
 }
 
+// An account signed in on the login screen: saved as the credentials in use, and the bot restarted.
+static int sign_in(const Jv *draft, Jv **out) {
+  int status = save_credentials(draft, out);
+  if (status == 200) {
+    g_signedIn = true;
+    rt_signal(&g_hostSig);
+  }
+  return status;
+}
+
+// Signing out: the bot stops and the window goes back to the login screen.
+static int sign_out(Jv **out) {
+  *out = jv_obj();
+  if (g_busy || g_exiting) {
+    jv_sets(*out, "error", "机器人正在执行其他操作，请稍后再试。");
+    return 409;
+  }
+  g_busy = "stop";
+  rt_signal(&g_hostSig);
+  gateway_bot_stop();
+  g_busy = NULL;
+  g_signedIn = false;
+  rt_signal(&g_hostSig);
+  jv_setb(*out, "ok", true);
+  return 200;
+}
+
 static void wipe_string(Jv *obj, const char *key) {
   Jv *v = jv_get(obj, key);
   if (jv_is(v, JV_STR)) SecureZeroMemory(v->s, strlen(v->s));
@@ -258,7 +295,15 @@ static void credential_transfer_task(void *arg) {
     } else {
       Jv *draft;
       error = credentials_backup_import(transfer->path, password, &draft);
-      if (!error) status = save_credentials(draft, &out);
+      if (!error && jv_getb(msg, "signIn")) {
+        // from the login screen: the backup's account is checked with QQ, kept with the others and
+        // signed in, as one typed in would be
+        for (const char *const *k = (const char *const[]){"remember", "autoLogin", NULL}; *k; k++)
+          if (jv_has(msg, *k)) jv_setb(draft, *k, jv_getb(msg, *k));
+        status = accounts_request("POST", "/api/accounts/login", draft, &out, sign_in);
+      } else if (!error) {
+        status = save_credentials(draft, &out);
+      }
       wipe_string(draft, "appSecret");
       jv_free(draft);
     }
@@ -291,6 +336,11 @@ static void api_task(void *p) {
   } else if (str_eq(method, "POST") && str_eq(path, "/api/credentials/verify")) {
     status = 200;
     out = console_verify_credentials(body);
+  } else if (str_eq(method, "POST") && str_eq(path, "/api/accounts/logout")) {
+    status = sign_out(&out);
+  } else if ((status = accounts_request(method, path, body, &out, sign_in))) {
+    // the login screen (accounts.c); signing in goes through save_credentials, which restarts the bot
+    if (str_eq(path, "/api/accounts")) jv_setb(out, "signedIn", g_signedIn);
   } else {
     status = console_call(method, path, body, &out);
   }
@@ -447,10 +497,19 @@ bool host_set_autostart(bool on) {
 
 // ---- the window's theme & UI prefs ----
 // The UI preferences kept in data\ui.json: theme ("system" follows Windows, or "light", "dark" and
-// "molten") and whether the first-run intro has been completed. The page gets them in its <html> tag
-// before it paints and in every host state; the native frame and the WebView's backdrop follow theme.
+// "molten"), whether the first-run intro has been completed, and the last version whose update notes
+// the page has shown (seenVersion: after an update the page shows what changed since then). The page
+// gets them in its <html> tag before it paints and in every host state; the native frame and the
+// WebView's backdrop follow theme.
 static char g_themePref[16] = "system";
 static bool g_introDone = false;
+static char g_seenVersion[24] = "";
+
+// "v" and up to three dotted numbers, as GATEWAY_VERSION reads
+static bool version_valid(const char *v) {
+  size_t n = strlen(v);
+  return n >= 2 && n < sizeof g_seenVersion && v[0] == 'v' && strspn(v + 1, "0123456789.") == n - 1;
+}
 
 static bool theme_valid(const char *t) {
   return str_eq(t, "system") || str_eq(t, "light") || str_eq(t, "dark") || str_eq(t, "molten");
@@ -463,6 +522,8 @@ static void theme_load(void) {
   const char *t = jv_gets(ui, "theme", "system");
   if (theme_valid(t)) snprintf(g_themePref, sizeof g_themePref, "%s", t);
   g_introDone = jv_getb(ui, "introDone");
+  const char *seen = jv_gets(ui, "seenVersion", "");
+  if (version_valid(seen)) snprintf(g_seenVersion, sizeof g_seenVersion, "%s", seen);
   jv_free(ui);
 }
 
@@ -472,6 +533,7 @@ static void theme_save(void) {
   if (!ui) ui = jv_obj();
   jv_sets(ui, "theme", g_themePref);
   jv_setb(ui, "introDone", g_introDone);
+  if (*g_seenVersion) jv_sets(ui, "seenVersion", g_seenVersion);
   json_write_atomic(f, ui);
   jv_free(ui);
   free(f);
@@ -482,8 +544,9 @@ static wchar_t *themed_html(const char *html) {
   const char *at = strstr(html, "<html");
   if (!at) return u8_to_w(html);
   size_t head = (size_t)(at - html) + 5, n = strlen(html);
-  char attr[96];
-  int a = snprintf(attr, sizeof attr, " data-theme-pref=\"%s\"%s", g_themePref, g_introDone ? " data-intro-done=\"1\"" : "");
+  char attr[160];
+  int a = snprintf(attr, sizeof attr, " data-theme-pref=\"%s\"%s%s", g_themePref, g_introDone ? " data-intro-done=\"1\"" : "",
+                   g_signedIn ? " data-signed-in=\"1\"" : "");
   char *out = xmalloc(n + (size_t)a + 1);
   memcpy(out, html, head);
   memcpy(out + head, attr, (size_t)a);
@@ -531,6 +594,7 @@ static void send_host_state(void) {
   jv_setb(o, "autostart", host_autostart_on());
   jv_sets(o, "theme", g_themePref);
   jv_setb(o, "introDone", g_introDone);
+  jv_sets(o, "seenVersion", g_seenVersion);
   char *s = jv_stringify(o, 0);
   page_post(s);
   free(s);
@@ -922,6 +986,12 @@ static void on_page_message(const char *json) {
   } else if (str_eq(kind, "intro-done")) {
     if (!g_introDone) {
       g_introDone = true;
+      theme_save();
+    }
+  } else if (str_eq(kind, "seen-version")) {
+    const char *v = jv_gets(msg, "version", "");
+    if (version_valid(v) && !str_eq(v, g_seenVersion)) {
+      snprintf(g_seenVersion, sizeof g_seenVersion, "%s", v);
       theme_save();
     }
   } else if (str_eq(kind, "open-context")) {
@@ -1403,7 +1473,24 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_DESTROY:
       close_context();
-      if (g_environment) ICoreWebView2Environment_Release(g_environment);
+      if (g_controller) {
+        ICoreWebView2Controller_Close(g_controller);
+        ICoreWebView2Controller_Release(g_controller);
+        g_controller = NULL;
+      }
+      if (g_webview) {
+        ICoreWebView2_Release(g_webview);
+        g_webview = NULL;
+      }
+      if (g_environment) {
+        ICoreWebView2Environment_Release(g_environment);
+        g_environment = NULL;
+      }
+      for (int i = 0; i < ST_COUNT; i++) {
+        if (g_trayIcons[i]) { DestroyIcon(g_trayIcons[i]); g_trayIcons[i] = NULL; }
+      }
+      free(g_stateJson);
+      g_stateJson = NULL;
       Shell_NotifyIconW(NIM_DELETE, &g_nid);
       PostQuitMessage(0);
       return 0;
@@ -1486,6 +1573,7 @@ int host_main(bool autostart) {
 
   rt_spawn("boot", boot_task, NULL);
   if (!autostart) show_main();
+  tmp_reset();
 
   MSG m;
   while (GetMessageW(&m, NULL, 0, 0) > 0) {

@@ -69,7 +69,10 @@ static char *bridge_dir(void) { return data_path(BRIDGE_DIR); }
 static char *bridge_file(DWORD pid) {
   char name[40];
   _snprintf_s(name, sizeof name, _TRUNCATE, "%lu.json", (unsigned long)pid);
-  return path_join(bridge_dir(), name);
+  char *dir = bridge_dir();
+  char *path = path_join(dir, name);
+  free(dir);
+  return path;
 }
 
 // 0: gone; 1: this bridge is running; -1: cannot tell, so keep the file and leave it out.
@@ -889,7 +892,7 @@ int mcp_stdio_main(void) {
   const Config *cfg = config_load();
   bool managed = is_managed_agy_env();
   char *bridgeName = xstrdup(cfg->agyMcpClient && *cfg->agyMcpClient ? cfg->agyMcpClient : "agy");
-  char *bridgeStartedAt = xstrdup(iso_time(now_ms()));
+  char *bridgeStartedAt = iso_time(now_ms());
   if (!managed) bridge_write(bridgeName, bridgeStartedAt);
   HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
   Session *session = session_new(managed ? "哈基米" : (cfg->agyMcpClient && *cfg->agyMcpClient ? bridgeName : NULL), NULL);

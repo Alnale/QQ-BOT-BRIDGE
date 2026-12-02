@@ -546,6 +546,10 @@ static void acp_handle_event(Session *s, const Jv *ev, Parsed *r) {
                        ? xasprintf("session is not resumable (%s)", msg)
                        : xstrdup(msg);
       rt_signal(&s->ioSig);
+      if (!s->cur) {
+        add_log(s, "err", tfmt("ACP 初始化失败：%s", s->acpFail));
+        session_kill(s, "acp_init_failed");
+      }
     } else {
       r->hasResult = true;
       r->ok = false;
@@ -1403,6 +1407,9 @@ static void sweep(void *unused) {
     if (str_eq(s->state, "idle") && !s->stopReason && now - s->lastActiveAt > g_idleMs) {
       add_log(s, "sys", tfmt("空闲超过 %d 分钟，关闭", (int)llround(g_idleMs / 60000.0)));
       session_close(s, "idle");
+    } else if (!s->cur && str_eq(s->state, "starting") && !s->stopReason && now - s->startedAt > 60000) {
+      add_log(s, "err", "启动握手超时，关闭进程");
+      session_kill(s, "acp_init_timeout");
     }
   }
 }

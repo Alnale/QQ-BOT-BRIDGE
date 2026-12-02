@@ -1426,14 +1426,16 @@ static bool reserve_identify(Shard *sh, uint64_t generation) {
   while (active(sh->epoch) && sh->connection == generation) {
     uint64_t now = mono_ms();
     if (g_remaining == 0 && now >= g_resetAt && !g_refreshing) {
+      size_t mark = tmp_mark();
       g_refreshing = true;
       QErr e = {0};
       Jv *info = qq_api("/gateway/bot","GET",NULL,config_load(),&e);
-      if (!active(sh->epoch)) { jv_free(info); return false; }
+      if (!active(sh->epoch)) { jv_free(info); tmp_release(mark); return false; }
       g_refreshing = false;
       if (info) update_limits(info);
       else { g_resetAt = now + 5000; log_error("Shard limit refresh failed", e.message); }
       jv_free(info);
+      tmp_release(mark);
       continue;
     }
     uint64_t *bucket = &g_buckets[sh->id % g_concurrency];
@@ -1569,7 +1571,7 @@ static int run_connection(Shard *sh, WsConn *ws) {
       return code;
     }
     Jv *payload = jv_parse(tkeep(text));
-    if (!payload) continue;
+    if (!payload) { tmp_reset(); continue; }
     Jv *s = jv_get(payload, "s");
     if (jv_is(s, JV_NUM)) sh->seq = s->n;
     int op = (int)jv_getn(payload, "op", -1);
@@ -1658,12 +1660,14 @@ static void start_connections(void *arg) {
   if (!str_eq(count,"1")) {
     Jv *info = NULL;
     while (active(epoch)) {
+      size_t mark = tmp_mark();
       QErr e = {0};
       info = qq_api("/gateway/bot","GET",NULL,config_load(),&e);
-      if (!active(epoch)) { jv_free(info); return; }
-      if (info && *jv_gets(info,"url","")) break;
+      if (!active(epoch)) { jv_free(info); tmp_release(mark); return; }
+      if (info && *jv_gets(info,"url","")) { tmp_release(mark); break; }
       gw_state("error",e.message ? e.message : "Missing gateway URL",true);
       jv_free(info); info = NULL;
+      tmp_release(mark);
       rt_wait(&g_change,g_change.gen,5000);
     }
     if (!active(epoch)) return;
@@ -1792,6 +1796,7 @@ static void start_http(void) {
     log_info(tfmt("MCP endpoint for clients: %s", mcp_url()), NULL);
   } else {
     log_error(tfmt("MCP endpoint could not start on 127.0.0.1:%d", cfg->mcpPort), err);
+    free(err);
   }
 }
 
@@ -1829,7 +1834,10 @@ bool gateway_bot_start(char **whyNot) {
   }
   if (!instance_acquire("gateway.lock", g_headless, &g_lockFile, &g_stopEvent, whyNot)) return false;
   if (callbackPort && !g_hookPort) {
-    if (!http_serve("127.0.0.1", callbackPort, webhook_http, NULL, whyNot)) {
+    char *err = NULL;
+    if (!http_serve("127.0.0.1", callbackPort, webhook_http, NULL, &err)) {
+      if (whyNot) *whyNot = tkeep(err);
+      else free(err);
       CloseHandle(g_stopEvent);
       CloseHandle(g_lockFile);
       g_stopEvent = NULL;

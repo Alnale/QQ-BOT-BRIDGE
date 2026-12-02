@@ -7,8 +7,9 @@ import { initClients } from './clients.ts';
 import { appendGatewayLines, initGatewayLog, loadGatewayLog } from './gwlog.ts';
 import { initLibrary } from './library.ts';
 import { initPersonas } from './personas.ts';
+import { initLogin, isLoginOpen, openLogin, signedIn, signOut, switchAccount } from './login.ts';
 import { initSessions, onDelta, onLog } from './sessions.ts';
-import { initSettings } from './settings.ts';
+import { initSettings, setAccountActions } from './settings.ts';
 import { closeHelp, initHelp, isHelpOpen, openHelp } from './help.ts';
 import type { GatewayLine, LogEntry, Overview, Session } from './types.ts';
 import { $, confirmDialog, h, load, save, toast } from './util.ts';
@@ -17,7 +18,9 @@ import { cut, initMotion, lensArrive, moveLens, setMark, settleIn } from './moti
 import { initGlassLight, liquid } from './glass.ts';
 import { auroraPage, initAurora } from './aurora.ts';
 import { initTheme, syncThemePref } from './theme.ts';
+import { initThemeMorph } from './theme-morph.ts';
 import { initIntro, isIntroOpen } from './intro.ts';
+import { checkWhatsNew } from './whatsnew.ts';
 
 const PAGES: Page[] = ['sessions', 'chats', 'clients', 'settings', 'library', 'personas'];
 
@@ -171,6 +174,7 @@ function main(): void {
   initCaret();
   initGlassLight();
   initAurora(document.querySelector<HTMLElement>('.aurora')!);
+  initThemeMorph();
   liquid(document.querySelector<HTMLElement>('.top')!, { bevel: 26, scale: 58 });
   liquid($('toast'), { bevel: 18, scale: 40 });
   setMark('busy', 'QQ Bot');
@@ -181,6 +185,7 @@ function main(): void {
   initSettings($('page-settings'));
   initLibrary($('page-library'));
   initPersonas($('page-personas'));
+  initLogin();
   initHelp($('help-screen'));
   initGatewayLog();
 
@@ -229,13 +234,35 @@ function main(): void {
     const first = !app.host;
     app.host = s;
     emit('host');
+    document.documentElement.dataset.signedIn = s.signedIn ? '1' : '';
+    // the update notes wait for the app itself, past the intro and the login screen
+    if (!isLoginOpen()) checkWhatsNew(s, isIntroOpen());
     if (first && s.needsCredentials && app.page !== 'settings') showPage('settings');
   });
   onEvent(onLiveEvent);
 
   const saved = load('page') as Page | null;
   if (inHost) ready(); // First: the host numbers this page from here on.
-  initIntro(arrive);
+  // the way in: the intro on a first run, then the login screen until an account is signed in
+  const enter = () => {
+    if (signedIn()) return arrive();
+    openLogin('start', () => {
+      arrive();
+      if (app.host) checkWhatsNew(app.host, false);
+    });
+  };
+  initIntro(enter);
+  if (!isIntroOpen() && !signedIn()) enter();
+  // the desktop tests skip the way in altogether
+  const w = window as unknown as { qqbotSkipIntro: () => void; qqbotSkipLogin: () => void };
+  const skipIntro = w.qqbotSkipIntro;
+  w.qqbotSkipIntro = () => {
+    skipIntro();
+    w.qqbotSkipLogin();
+  };
+  $('botName').onclick = () => switchAccount(arrive);
+  $('botName').title = '切换账号';
+  setAccountActions({ switchAccount: () => switchAccount(arrive), signOut: () => signOut(arrive) });
   showPage(saved && PAGES.includes(saved) ? saved : 'sessions');
   renderStatus();
   if (!inHost) return;
