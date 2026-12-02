@@ -153,6 +153,8 @@ function animating(el: Element): boolean {
 }
 
 function hide(): void {
+  // idle/moving animations override the hidden rule's opacity; stop them so nothing keeps blinking.
+  caret.classList.remove('idle', 'moving');
   caret.classList.add('hidden');
 }
 

@@ -326,7 +326,7 @@ function enterApp(): void {
 
 // The login screen, over the window: at start-up (`then` brings the app in once signed in), or from
 // the app to change accounts.
-export function openLogin(how: 'start' | 'switch', then: (() => void) | null = null): void {
+export function openLogin(how: 'start' | 'switch', then: (() => void) | null = null, cover = false): void {
   if (opened) return;
   if (melt) endMelt(melt);
   opened = true;
@@ -343,7 +343,7 @@ export function openLogin(how: 'start' | 'switch', then: (() => void) | null = n
   btnGuest.hidden = how === 'switch' && signedIn();
   corner.replaceChildren(...(how === 'switch' ? [btnBack] : []));
   setTitle(how === 'switch' ? '切换账号' : '登录 QQ 机器人');
-  document.getElementById('app')?.classList.add('login-open');
+  coverApp(cover);
   document.body.append(root);
   // Cancel after re-attaching so detached fill:forwards animations from the previous sign-in are cleared too.
   clearLoginAnims();
@@ -368,18 +368,82 @@ function arrive(): void {
   decode(title, 720, 300);
 }
 
+const COVER_MS = 320; // the app's content sinking away under the login screen
+let coverTimer = 0;
+let revealTimer = 0;
+let dismissing = false;
+
+// The app's content bows out while the login card comes up over it (切换账号 / 退出登录). At
+// start-up there is nothing to bow out, so the screen simply covers the window.
+function coverApp(animate: boolean): void {
+  const shell = document.getElementById('app');
+  if (!shell) return;
+  if (!animate || reduced.matches) {
+    shell.classList.add('login-open');
+    return;
+  }
+  shell.classList.add('login-covering');
+  clearTimeout(coverTimer);
+  coverTimer = window.setTimeout(() => {
+    coverTimer = 0;
+    shell.classList.remove('login-covering');
+    shell.classList.add('login-open');
+  }, COVER_MS);
+}
+
+// The app's content settles back in once the login screen has gone.
+function revealApp(): void {
+  const shell = document.getElementById('app');
+  if (!shell || reduced.matches) return;
+  clearTimeout(revealTimer);
+  shell.classList.add('login-returning');
+  revealTimer = window.setTimeout(() => {
+    revealTimer = 0;
+    shell.classList.remove('login-returning');
+  }, 520);
+}
+
 function close(): void {
   clearTimeout(autoTimer);
+  clearTimeout(coverTimer);
+  clearTimeout(revealTimer);
+  coverTimer = 0;
+  revealTimer = 0;
+  dismissing = false;
+  const shell = document.getElementById('app');
+  shell?.classList.remove('login-covering', 'login-returning');
   clearLoginAnims();
   opened = false;
   root.remove();
-  document.getElementById('app')?.classList.remove('login-open');
+  shell?.classList.remove('login-open');
 }
 
 // Back to the app without changing anything (opened from the app).
 function leave(): void {
-  if (busy || melt || mode !== 'switch') return;
-  close();
+  if (!opened || dismissing || busy || melt || mode !== 'switch') return;
+  dismiss();
+}
+
+// The card sinks away and the app's own content comes back up out of a blur.
+function dismiss(): void {
+  if (reduced.matches) {
+    close();
+    revealApp();
+    return;
+  }
+  dismissing = true;
+  const out = root.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: 'cubic-bezier(.55,0,.8,.2)', fill: 'forwards' });
+  stage.animate(
+    [
+      { transform: 'none', filter: 'blur(0)' },
+      { transform: 'translateY(16px) scale(.985)', filter: 'blur(10px)' },
+    ],
+    { duration: 280, easing: 'cubic-bezier(.55,0,.8,.2)', fill: 'forwards' },
+  );
+  out.onfinish = () => {
+    close();
+    revealApp();
+  };
 }
 
 // ---- the accounts ----
@@ -661,7 +725,7 @@ async function remove(a: Account): Promise<void> {
 // 切换账号: the login screen over the app; signing in brings the app back with the new account.
 export function switchAccount(arriveAgain: () => void): void {
   enterAgain = arriveAgain;
-  openLogin('switch', null);
+  openLogin('switch', null, true);
 }
 
 // 退出登录: the bot stops and the login screen comes back.
@@ -670,14 +734,14 @@ export async function signOut(arriveAgain: () => void): Promise<boolean> {
     guest = false;
     emit('guest');
     enterAgain = arriveAgain;
-    openLogin('start', arriveAgain);
+    openLogin('start', arriveAgain, true);
     return true;
   }
   if (!(await confirmDialog('退出登录后机器人会停止，常驻的 CLI 进程也会关闭。确定退出吗？', '退出登录'))) return false;
   const r = await api<{ ok?: boolean; error?: string }>('/api/accounts/logout', {});
   if (!r.body?.ok) return false;
   enterAgain = arriveAgain;
-  openLogin('start', arriveAgain);
+  openLogin('start', arriveAgain, true);
   return true;
 }
 
