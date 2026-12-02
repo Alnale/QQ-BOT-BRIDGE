@@ -9,6 +9,7 @@
 #include "backend.h"
 #include "actions.h"
 #include "claude.h"
+#include "cli_detect.h"
 #include "fsx.h"
 #include "library.h"
 #include "history.h"
@@ -239,6 +240,7 @@ static Jv *overview(void) {
   jv_setn(settings, "idleMinutes", llround(idleMs / 60000.0));
   jv_setn(settings, "maxResident", max);
   jv_set(o, "settings", settings);
+  jv_set(o, "backends", cli_detect_status_json(NULL));
   jv_setn(o, "live", cli_live_count());
   return o;
 }
@@ -818,6 +820,11 @@ int console_call(const char *method, const char *p, const Jv *body, Jv **out) {
   *out = NULL;
 #define ANSWER(status, value) return (*out = (value), (status))
   if (str_eq(p, "/api/overview")) ANSWER(200, overview());
+  if (str_eq(method, "POST") && str_eq(p, "/api/backends/rescan")) {
+    cli_detect_rescan();
+    on_change();
+    ANSWER(200, cli_detect_status_json(NULL));
+  }
   if (str_eq(p, "/api/credentials")) ANSWER(200, credentials_view(false));
   if (str_eq(method, "POST") && str_eq(p, "/api/credentials/reveal")) ANSWER(200, credentials_view(true));
   if (str_eq(method, "POST") && str_eq(p, "/api/credentials/verify")) ANSWER(200, console_verify_credentials(NULL));

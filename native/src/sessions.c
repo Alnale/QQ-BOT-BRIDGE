@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "cli_detect.h"
 #include "instance.h"
 #include "sessions.h"
 #include "fsx.h"
@@ -68,11 +69,7 @@ static char *env_or(const char *key) {
 // ---- agy (Gemini) ----
 
 char *agy_bin(const Config *cfg) {
-  if (*cfg->agyBin) return cfg->agyBin;
-  char *lad = env_or("LOCALAPPDATA");
-  if (!lad) lad = tfmt("%s\\AppData\\Local", env_or("USERPROFILE") ? env_or("USERPROFILE") : "C:\\");
-  char *local = tfmt("%s\\agy\\bin\\agy.exe", lad);
-  return file_exists(local) ? local : tdup("agy");
+  return cli_detect_resolve("agy", cfg);
 }
 
 static bool agy_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err);
@@ -136,10 +133,7 @@ static const Adapter AGY = {"agy", agy_spec, agy_encode, agy_parse};
 // ---- claude ----
 
 static char *claude_bin(const Config *cfg) {
-  if (*cfg->claudeBin) return cfg->claudeBin;
-  char *home = env_or("USERPROFILE");
-  char *local = tfmt("%s\\.local\\bin\\claude.exe", home ? home : "C:\\");
-  return file_exists(local) ? local : tdup("claude");
+  return cli_detect_resolve("claude", cfg);
 }
 
 // The persona file: next to the exe, or where the Node version kept it.
@@ -726,23 +720,88 @@ static bool is_socks_proxy(const wchar_t *value) {
          _wcsnicmp(url, L"socks5h://", 10) == 0;
 }
 
+static bool path_has_dir(const char *pathVal, const char *dir) {
+  if (!pathVal || !dir || !*dir) return true;
+  size_t dlen = strlen(dir);
+  const char *p = pathVal;
+  while (*p) {
+    const char *semi = strchr(p, ';');
+    size_t len = semi ? (size_t)(semi - p) : strlen(p);
+    while (len && (p[len - 1] == '\\' || p[len - 1] == '/')) len--;
+    if (len == dlen && _strnicmp(p, dir, dlen) == 0) return true;
+    p = semi ? semi + 1 : p + strlen(p);
+  }
+  return false;
+}
+
+static char *dir_of_abs(const char *file) {
+  if (!file || !*file || (!strchr(file, '\\') && !strchr(file, '/'))) return NULL;
+  char *d = path_dirname(file);
+  size_t n = strlen(d);
+  while (n > 3 && (d[n - 1] == '\\' || d[n - 1] == '/')) d[--n] = 0;
+  if (!dir_exists(d)) {
+    free(d);
+    return NULL;
+  }
+  return d;
+}
+
 // Build a child-only environment. Harness diagnoses ALL_PROXY even when HTTP(S)_PROXY takes precedence.
-static wchar_t *child_env(bool stripQQ, bool managedAgy, bool isAcp) {
+// Also appends detected tool / node directories to PATH so CLIs discovered outside a stale Explorer PATH still run cleanly.
+static wchar_t *child_env(bool stripQQ, bool managedAgy, bool isAcp, const char *extraDir1, const char *extraDir2) {
   wchar_t *all = GetEnvironmentStringsW();
   bool maskSocksFallback = isAcp && (has_http_proxy(L"HTTP_PROXY") || has_http_proxy(L"HTTPS_PROXY"));
   size_t cap = 4096, len = 0;
   wchar_t *out = xmalloc(cap * sizeof *out);
+  bool sawPath = false;
   for (wchar_t *p = all; *p; p += wcslen(p) + 1) {
     bool drop = _wcsnicmp(p, L"CLAUDECODE=", 11) == 0 || _wcsnicmp(p, L"CLAUDE_CODE_", 12) == 0 ||
                 _wcsnicmp(p, L"QQ_BOT_MANAGED_AGY=", 19) == 0 || (stripQQ && _wcsnicmp(p, L"QQ_", 3) == 0);
     if (drop) continue;
     const wchar_t *entry = p;
-    if (maskSocksFallback && _wcsnicmp(p, L"ALL_PROXY=", 10) == 0 && is_socks_proxy(p + 10))
+    wchar_t *owned = NULL;
+    if (maskSocksFallback && _wcsnicmp(p, L"ALL_PROXY=", 10) == 0 && is_socks_proxy(p + 10)) {
       entry = L"ALL_PROXY="; // An inherited blank also masks the fallback in Harness's .env layers.
+    } else if (_wcsnicmp(p, L"PATH=", 5) == 0 && (extraDir1 || extraDir2)) {
+      sawPath = true;
+      char *cur = w_to_u8(p + 5);
+      Buf b = {0};
+      buf_puts(&b, "PATH=");
+      buf_puts(&b, cur);
+      if (extraDir1 && !path_has_dir(cur, extraDir1)) {
+        if (b.len > 5) buf_putc(&b, ';');
+        buf_puts(&b, extraDir1);
+      }
+      if (extraDir2 && !path_has_dir(cur, extraDir2) && (!extraDir1 || _stricmp(extraDir1, extraDir2) != 0)) {
+        if (b.len > 5) buf_putc(&b, ';');
+        buf_puts(&b, extraDir2);
+      }
+      owned = u8_to_w(b.p);
+      entry = owned;
+      buf_free(&b);
+      free(cur);
+    }
     size_t n = wcslen(entry);
     while (len + n + 2 > cap) out = xrealloc(out, (cap *= 2) * sizeof *out);
     memcpy(out + len, entry, (n + 1) * sizeof *out);
     len += n + 1;
+    free(owned);
+  }
+  if (!sawPath && (extraDir1 || extraDir2)) {
+    Buf b = {0};
+    buf_puts(&b, "PATH=");
+    if (extraDir1) buf_puts(&b, extraDir1);
+    if (extraDir2 && (!extraDir1 || _stricmp(extraDir1, extraDir2) != 0)) {
+      if (extraDir1) buf_putc(&b, ';');
+      buf_puts(&b, extraDir2);
+    }
+    wchar_t *owned = u8_to_w(b.p);
+    size_t n = wcslen(owned);
+    while (len + n + 2 > cap) out = xrealloc(out, (cap *= 2) * sizeof *out);
+    memcpy(out + len, owned, (n + 1) * sizeof *out);
+    len += n + 1;
+    free(owned);
+    buf_free(&b);
   }
   if (managedAgy) {
     static const wchar_t flag[] = L"QQ_BOT_MANAGED_AGY=1";
@@ -756,23 +815,37 @@ static wchar_t *child_env(bool stripQQ, bool managedAgy, bool isAcp) {
   return out;
 }
 
-static char *find_node(void) {
-  wchar_t path[MAX_PATH];
-  if (SearchPathW(NULL, L"node.exe", NULL, MAX_PATH, path, NULL)) return tkeep(w_to_u8(path));
-  return tdup("node");
+static char *find_node(const char *scriptPath) {
+  return cli_detect_node(scriptPath);
 }
 
 static bool spawn_process(Session *s, const SpawnSpec *sp, char **err) {
-  bool script = str_ends(tlower(sp->bin), ".js") || str_ends(tlower(sp->bin), ".mjs");
+  char *lowerBin = tlower(sp->bin);
+  bool script = str_ends(lowerBin, ".js") || str_ends(lowerBin, ".mjs");
+  bool batch = str_ends(lowerBin, ".cmd") || str_ends(lowerBin, ".bat");
+  char *nodeExe = script ? find_node(sp->bin) : NULL;
   Buf cmd = {0};
-  quote_arg(&cmd, script ? find_node() : sp->bin);
-  if (script) {
-    buf_putc(&cmd, ' ');
+  if (batch) {
+    wchar_t comspec[MAX_PATH];
+    DWORD cn = GetEnvironmentVariableW(L"ComSpec", comspec, MAX_PATH);
+    quote_arg(&cmd, cn && cn < MAX_PATH ? tkeep(w_to_u8(comspec)) : "cmd.exe");
+    buf_puts(&cmd, " /d /s /c \"");
     quote_arg(&cmd, sp->bin);
-  }
-  for (size_t i = 0; i < sp->nargs; i++) {
-    buf_putc(&cmd, ' ');
-    quote_arg(&cmd, sp->args[i]);
+    for (size_t i = 0; i < sp->nargs; i++) {
+      buf_putc(&cmd, ' ');
+      quote_arg(&cmd, sp->args[i]);
+    }
+    buf_putc(&cmd, '"');
+  } else {
+    quote_arg(&cmd, script ? nodeExe : sp->bin);
+    if (script) {
+      buf_putc(&cmd, ' ');
+      quote_arg(&cmd, sp->bin);
+    }
+    for (size_t i = 0; i < sp->nargs; i++) {
+      buf_putc(&cmd, ' ');
+      quote_arg(&cmd, sp->args[i]);
+    }
   }
   SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
   HANDLE inR = NULL, inW = NULL, outR = NULL, outW = NULL, errR = NULL, errW = NULL;
@@ -786,7 +859,12 @@ static bool spawn_process(Session *s, const SpawnSpec *sp, char **err) {
   PROCESS_INFORMATION pi = {0};
   if (ok) {
     HANDLE inherit[] = {inR, outW, errW};
-    wchar_t *command = u8_to_w(cmd.p), *cwd = u8_to_w(sp->cwd), *env = child_env(sp->stripQQ, sp->managedAgy, s->isAcp);
+    char *binDir = dir_of_abs(sp->bin);
+    char *nodeDir = dir_of_abs(nodeExe ? nodeExe : cli_detect_node(NULL));
+    wchar_t *command = u8_to_w(cmd.p), *cwd = u8_to_w(sp->cwd),
+            *env = child_env(sp->stripQQ, sp->managedAgy, s->isAcp, binDir, nodeDir);
+    free(binDir);
+    free(nodeDir);
     ok = SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0) && SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0) &&
          SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0) &&
          start_in_job(job, NULL, command, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env, cwd, inherit, &pi);
@@ -1143,21 +1221,7 @@ static bool claude_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char
 }
 
 static char *dsh_bin(const Config *cfg) {
-  if (*cfg->dshBin) return cfg->dshBin;
-  wchar_t found[MAX_PATH];
-  if (SearchPathW(NULL, L"dsh.cmd", NULL, MAX_PATH, found, NULL)) {
-    char *cmdPath = tkeep(w_to_u8(found));
-    char *dir = tkeep(path_dirname(cmdPath));
-    char *js = tkeep(path_join(dir, "node_modules\\@deepseek-ai\\dsh\\lib\\bin.js"));
-    if (file_exists(js)) return js;
-    return cmdPath;
-  }
-  char *appdata = env_or("APPDATA");
-  if (appdata && *appdata) {
-    char *js = tfmt("%s\\npm\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js", appdata);
-    if (file_exists(js)) return js;
-  }
-  return tdup("dsh");
+  return cli_detect_resolve("deepseek", cfg);
 }
 
 static void ensure_deepseek_agents_md(const char *ws) {

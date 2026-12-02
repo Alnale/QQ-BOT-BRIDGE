@@ -20,3 +20,4 @@ int accounts_request(const char *method, const char *path, const Jv *body, Jv **
 // remembered). An account whose AppSecret is not to be remembered loses it here, from the
 // credentials in use too, so it has to be typed again.
 bool accounts_boot(void);
+void accounts_sync_owner(const char *appId, const char *ownerOpenid);

@@ -3,7 +3,7 @@ import { api } from './bridge.ts';
 import type { Chat, HostState, Overview, Session } from './types.ts';
 
 export type Page = 'sessions' | 'chats' | 'clients' | 'settings' | 'library' | 'personas';
-export type Topic = 'host' | 'overview' | 'sessions' | 'chats' | 'page';
+export type Topic = 'host' | 'overview' | 'sessions' | 'chats' | 'page' | 'credentials';
 
 export const app = {
   host: null as HostState | null,

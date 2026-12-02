@@ -2,6 +2,20 @@
 
 export type BotState = 'online' | 'listening' | 'connecting' | 'error' | 'stopped' | 'busy';
 
+export interface BlockedSender {
+  openid: string;
+  preview: string;
+  at: number;
+  ownerMissing?: boolean;
+}
+
+export interface PendingOwner {
+  openid: string;
+  preview: string;
+  at: number;
+  provisional?: boolean;
+}
+
 // {type:"host"} messages: the bot's state, for the header and the tray.
 export interface HostState {
   state: BotState;
@@ -12,6 +26,9 @@ export interface HostState {
   version: string;
   dataDir: string;
   needsCredentials?: boolean;
+  ownerOpenidMissing?: boolean;
+  blockedSender?: BlockedSender | null;
+  pendingOwner?: PendingOwner | null;
   autostart?: boolean;
   theme?: string; // the theme preference kept by the host (theme.ts)
   introDone?: boolean; // whether the first-run intro has been completed
@@ -28,12 +45,28 @@ export interface ClientInfo {
   transport?: 'stdio'; // agy 插件的 qq-bot_bridge（stdio 进程），其余是 HTTP 客户端
 }
 
+export interface BackendProbe {
+  available: boolean;
+  path: string;
+  source: string;
+}
+
+export interface DetectedBackends {
+  claude: BackendProbe;
+  deepseek: BackendProbe;
+  agy: BackendProbe;
+  defaultModel: string;
+  defaultModelLabel: string;
+  scannedAt: number;
+}
+
 export interface Overview {
   version: string;
   gateway: { state?: string; botName?: string; lastError?: string | null };
   mcpUrl: string | null;
   clients: ClientInfo[];
   settings: { idleMinutes: number; maxResident: number };
+  backends?: DetectedBackends;
   live: number;
 }
 

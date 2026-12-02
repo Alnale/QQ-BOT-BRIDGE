@@ -771,6 +771,117 @@ test('a single EXE saves, exports and imports QQ credentials across clean folder
   }
 });
 
+test('signing in without owner OpenID provisionally allows first private chat, prompts to save owner, and sign-out keeps login sharp', { skip, timeout: 90_000 }, async () => {
+  const h = new Harness(EXE);
+  const folder = path.join(h.tmp, 'dsh-dist');
+  const exe = path.join(folder, 'QQBot.exe');
+  const owner = 'FIRST-TIME-DSH-OWNER';
+  const stranger = 'SECOND-STRANGER-OPENID';
+  const appId = 'dsh-dist-app';
+  const secret = 'dsh-dist-secret';
+  h.apiResponse = (call) => call.url === '/token' ? { access_token: `token-for-${call.body.clientSecret}`, expires_in: 7200 } : undefined;
+  fs.mkdirSync(folder);
+  fs.copyFileSync(EXE, exe);
+  fs.mkdirSync(path.join(folder, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(folder, 'data', 'ui.json'), JSON.stringify({ theme: 'dark', introDone: true }));
+  await h.start({ DSH_PROVIDER: 'deepseek-account' });
+  const headless = (h as any).gateway as ChildProcess;
+  const headlessExit = new Promise((r) => headless.once('exit', r));
+  headless.kill();
+  await headlessExit;
+  let child: ChildProcess | undefined;
+  let page: Page | undefined;
+  try {
+    h.wsMessages.length = 0;
+    const port = await freePort();
+    child = spawn(exe, [], {
+      cwd: folder,
+      stdio: 'ignore',
+      env: {
+        ...h.env,
+        QQ_APP_ID: '',
+        QQ_APP_SECRET: '',
+        QQ_OWNER_OPENID: '',
+        ALLOWED_USERS: '',
+        CLAUDE_BIN: '',
+        AGY_BIN: '',
+        AGY_MODEL: '',
+        DSH_PROVIDER: 'deepseek-account',
+        QQ_BOT_DATA_DIR: '',
+        QQ_BOT_ENV_PATH: '',
+        WEBVIEW2_USER_DATA_FOLDER: path.join(folder, 'data', 'webview'),
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+        QQBOT_DEVTOOLS: '1',
+      },
+    });
+    page = new Page();
+    await page.connect(port, undefined, false);
+    await page.untilTrue('!!document.getElementById("login-app-id")', 'login screen opened');
+    await page.until('#login-backends', (s) => s.includes('DeepSeek (dsh)'), 'detected dsh shown on login screen');
+    await page.js(`(() => {
+      const set = (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('input')); };
+      set('login-app-id', ${JSON.stringify(appId)});
+      set('login-secret', ${JSON.stringify(secret)});
+      document.querySelector('#login form button[type=submit]').click();
+    })()`);
+    await h.ready();
+    await page.untilTrue('!document.getElementById("login")', 'login screen closed');
+    await page.until('header', (s) => s.includes('已连接 QQ'), 'connected after login');
+    await page.until('#ownerBanner', (s) => s.includes('尚未设置主人 OpenID'), 'missing-owner notice shown');
+
+    // Settings form refreshed with the account signed in on the login screen.
+    await page.click('[data-page=settings]');
+    await page.until('#page-settings .sheet-head', (s) => s.includes('本机已加密'), 'settings refreshed after login');
+    assert.equal(await page.js("document.getElementById('qq-app-id').value"), appId);
+    await page.until('#settings-backends', (s) => s.includes('DeepSeek Harness') && s.includes('DeepSeek V4.1 Flash'), 'detected backends shown in settings');
+
+    // First private message before ownerOpenid is set -> provisionally allowed & answered by dsh immediately,
+    // AND the confirmation modal opens asking whether to keep this OpenID as the permanent owner.
+    h.c2c('first-c2c', '你好DSH', { author: { user_openid: owner } });
+    const reply = await h.waitFor(
+      () => h.sentTo(`/v2/users/${owner}`).find((c) => c.body?.msg_id === 'first-c2c' && String(c.body?.content ?? '').includes('DeepSeek假装回答')),
+      15000,
+      'first private message provisionally answered by dsh',
+    );
+    assert.match(String(reply.body?.content ?? ''), /你好DSH/);
+    await page.untilTrue('document.getElementById("ownerPrompt").open', 'owner confirmation modal opened');
+    await page.until('#ownerPromptId', (s) => s.includes(owner), 'modal shows sender openid');
+
+    // Confirm saving as permanent owner.
+    await page.click('#ownerPromptAccept');
+    await page.untilTrue('!document.getElementById("ownerPrompt").open', 'owner confirmation modal closed');
+    await page.untilTrue('document.getElementById("ownerBanner").hidden', 'owner banner hidden after confirmation');
+    await page.untilTrue(`document.getElementById('qq-owner-openid').value === ${JSON.stringify(owner)}`, 'settings owner input updated');
+
+    // Once ownerOpenid is saved, other strangers are strictly blocked.
+    h.c2c('stranger-after-owner', '陌生人测试', { author: { user_openid: stranger } });
+    await sleep(600);
+    assert.equal(h.sentTo(`/v2/users/${stranger}`).length, 0);
+
+    // Signing out from Settings returns to the login screen without residual blur from enterApp().
+    await page.clickText('#page-settings button', '退出登录');
+    await page.click('#confirmOk');
+    await page.untilTrue('!!document.getElementById("login")', 'login screen reopened after sign-out');
+    await sleep(1200);
+    const filters = await page.js<string[]>(`['.login-stage', '.login-hero', '.login-saved', '.login-form'].map(sel => getComputedStyle(document.querySelector(sel)).filter)`);
+    assert.deepEqual(filters, ['none', 'none', 'none', 'none']);
+
+    // Exit cleanly via closing login back -> sign in saved account -> exit.
+    await page.clickText('#login .login-row button', '登录');
+    await h.ready();
+    await page.untilTrue('!document.getElementById("login")', 're-signed in');
+    await page.click('[data-page=settings]');
+    const closed = new Promise((r) => child!.once('exit', r));
+    await page.clickText('#page-settings button', '退出 QQ Bot');
+    await page.click('#confirmOk');
+    assert.equal(await Promise.race([closed, sleep(10000).then(() => 'still running')]), 0);
+  } finally {
+    page?.close();
+    if (child?.exitCode === null) child.kill();
+    h.stop();
+  }
+});
+
 // A tiny VP8 WebM with three frames. It keeps the test independent of system video encoders.
 const contextVideo = 'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAIwEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggIa7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDBXQYxMYXZmNjEuNy4xMDBEiYhAgsAAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIACEaiejHZLmcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QL68IA4JCwgTC6gSCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAwc3PWY8CLY8WIACEaiejHZLlnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjYwMDAwMDAwMAAfQ7Z18ueBAKO/gQAAgPACAJ0BKjAAIAAARwiFhYiFhIgCAgJ1qgP4AgeRq50KAP72E1//b4f7fD/b4f/t8P/774e98Pe+H+Sgo5WBAMgAsQEAARAQABgAGFgv9AAIgACjlYEBkACxAQABEBAAGAAYWC/0AAiAABxTu2uRu4+zgQC3iveBAfGCAaPwgQM=';
 

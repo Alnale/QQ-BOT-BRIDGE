@@ -36,6 +36,14 @@ bool gateway_bot_start(char **whyNot);   // false (and why) when another gateway
 void gateway_bot_stop(void);
 void gateway_credentials_changed(void);  // reconnects a running gateway when its credentials changed
 void gateway_boot(void);                 // HTTP endpoint, timers, the connection task; once per process
+Jv *gateway_blocked_c2c(void);           // recent unauthorized C2C sender (caller frees), or NULL
+void gateway_clear_blocked_c2c(void);
+bool gateway_replay_blocked_c2c(const char *openid); // replays the last blocked message from openid if fresh
+Jv *gateway_pending_owner(void);         // provisionally allowed first-run C2C sender awaiting confirmation (caller frees), or NULL
+bool gateway_is_provisional_owner(const char *openid);
+void gateway_clear_pending_owner(void);
+void gateway_reject_pending_owner(const char *openid);
+extern void (*gateway_on_blocked_change)(void);
 
 // MCP clients that took a chat over.
 bool client_is_online(const char *name);

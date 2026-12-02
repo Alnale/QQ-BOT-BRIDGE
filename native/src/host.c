@@ -133,10 +133,16 @@ static bool needs_credentials(void) {
   return !*cfg->appId || !*cfg->appSecret;
 }
 
+static void on_blocked_c2c_change(void) {
+  rt_signal(&g_hostSig);
+}
+
 static char *host_state_json(void) {
   Jv *st = state_read(), *gw = jv_get(st, "gateway"), *o = jv_obj();
+  const Config *cfg = config_load();
   const char *s = jv_gets(gw, "state", ""), *state;
   bool running = gateway_bot_running();
+  bool needsCreds = !*cfg->appId || !*cfg->appSecret;
   if (g_busy) state = "busy";
   else if (!running) state = "stopped";
   else if (str_eq(s, "listening")) state = "listening";
@@ -151,7 +157,12 @@ static char *host_state_json(void) {
   jv_sets(o, "startError", g_startError ? g_startError : "");
   jv_sets(o, "version", GATEWAY_VERSION);
   jv_sets(o, "dataDir", DATA_DIR);
-  jv_setb(o, "needsCredentials", needs_credentials());
+  jv_setb(o, "needsCredentials", needsCreds);
+  jv_setb(o, "ownerOpenidMissing", !needsCreds && !*cfg->ownerOpenid);
+  Jv *blocked = running ? gateway_blocked_c2c() : NULL;
+  jv_set(o, "blockedSender", blocked ? blocked : jv_null());
+  Jv *pendingOwner = running ? gateway_pending_owner() : NULL;
+  jv_set(o, "pendingOwner", pendingOwner ? pendingOwner : jv_null());
   jv_setb(o, "signedIn", g_signedIn);
   char *out = jv_stringify(o, 0);
   jv_free(o);
@@ -195,6 +206,7 @@ static void watch_task(void *unused) {
 static void boot_task(void *unused) {
   (void)unused;
   console_init();
+  gateway_on_blocked_change = on_blocked_c2c_change;
   char *why = NULL;
   // automatic sign-in (accounts.c): the bot starts as it always did; without it, the login screen
   // waits for the owner and the bot with it
@@ -233,6 +245,8 @@ static int save_credentials(const Jv *body, Jv **out) {
   g_busy = running ? "restart" : "start";
   int status = console_save_credentials(body, out);
   if (status == 200 && !g_exiting) {
+    const Config *saved = config_load();
+    accounts_sync_owner(saved->appId, saved->ownerOpenid);
     char *why = NULL;
     bool started = running || gateway_bot_start(&why);
     free(g_startError);
@@ -243,6 +257,49 @@ static int save_credentials(const Jv *body, Jv **out) {
   g_busy = NULL;
   rt_signal(&g_hostSig);
   return status;
+}
+
+static bool valid_owner_text(const char *s) {
+  if (!s || !*s || strlen(s) > 256) return false;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+    if (*p < 33 || *p > 126) return false;
+  return true;
+}
+
+static int set_owner_openid(const Jv *body, Jv **out) {
+  if (g_busy || g_exiting) {
+    *out = jv_obj();
+    jv_sets(*out, "error", "机器人正在执行其他操作，请稍后再试。");
+    return 409;
+  }
+  const Config *cfg = config_load();
+  if (!*cfg->appId || !*cfg->appSecret) {
+    *out = jv_obj();
+    jv_sets(*out, "error", "请先配置 QQ 机器人的 AppID 和 AppSecret。");
+    return 400;
+  }
+  const char *owner = ttrim(jv_gets(body, "ownerOpenid", ""));
+  if (!valid_owner_text(owner)) {
+    *out = jv_obj();
+    jv_sets(*out, "error", "主人 OpenID 格式不正确。");
+    return 400;
+  }
+  if (!config_save_credentials(cfg->appId, cfg->appSecret, owner)) {
+    *out = jv_obj();
+    jv_sets(*out, "error", "无法写入凭证，请检查数据文件夹的写入权限。");
+    return 500;
+  }
+  accounts_sync_owner(cfg->appId, owner);
+  gateway_clear_pending_owner();
+  bool wantReplay = !jv_has(body, "replay") || jv_getb(body, "replay");
+  bool replayed = wantReplay && gateway_replay_blocked_c2c(owner);
+  if (!replayed) gateway_clear_blocked_c2c();
+  rt_signal(&g_hostSig);
+  *out = jv_obj();
+  jv_setb(*out, "ok", true);
+  jv_sets(*out, "ownerOpenid", owner);
+  jv_setb(*out, "replayed", replayed);
+  return 200;
 }
 
 // An account signed in on the login screen: saved as the credentials in use, and the bot restarted.
@@ -333,6 +390,20 @@ static void api_task(void *p) {
     status = update_request(body, &out);
   } else if (str_eq(method, "POST") && str_eq(path, "/api/credentials/save")) {
     status = save_credentials(body, &out);
+  } else if (str_eq(method, "POST") && str_eq(path, "/api/credentials/set-owner")) {
+    status = set_owner_openid(body, &out);
+  } else if (str_eq(method, "POST") && str_eq(path, "/api/credentials/dismiss-blocked")) {
+    gateway_clear_blocked_c2c();
+    rt_signal(&g_hostSig);
+    out = jv_obj();
+    jv_setb(out, "ok", true);
+    status = 200;
+  } else if (str_eq(method, "POST") && str_eq(path, "/api/credentials/reject-owner")) {
+    gateway_reject_pending_owner(ttrim(jv_gets(body, "ownerOpenid", "")));
+    rt_signal(&g_hostSig);
+    out = jv_obj();
+    jv_setb(out, "ok", true);
+    status = 200;
   } else if (str_eq(method, "POST") && str_eq(path, "/api/credentials/verify")) {
     status = 200;
     out = console_verify_credentials(body);

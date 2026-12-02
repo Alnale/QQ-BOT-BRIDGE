@@ -12,6 +12,18 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: '2.5.0',
+    date: '2026-12',
+    title: '零配置上手：静默扫描本地 CLI 与首次私聊放行',
+    items: [
+      '启动时静默扫描本机的 Claude Code（claude）、DeepSeek Harness（dsh）和 Antigravity（agy），包括未重启系统生效的用户 PATH 与常见安装目录，并自动选用可用后端作为默认模型',
+      '登录页与 设置 › 本地 AI 后端 实时展示已检测到的本地 CLI 和自动默认模型，支持一键重新扫描',
+      '首次登录未填写主人 OpenID 时，私聊消息会先默认放行并立即回复，同时弹窗询问是否将该账号设为后续主人',
+      '修复通过登录页登录后设置页凭证未同步刷新的问题',
+      '修复在设置页退出登录后，返回登录页出现残留模糊的问题',
+    ],
+  },
+  {
     version: '2.4.0',
     date: '2026-12',
     title: '登录页、多账号与主题切换',

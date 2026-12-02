@@ -53,6 +53,8 @@
         </div>
       </header>
 
+      <div class="owner-banner" id="ownerBanner" role="status" hidden></div>
+
       <section class="gwlog" id="gwlog">
         <div class="resizer" id="logResizer" title="拖动调整高度"></div>
         <div class="pane-head">
@@ -78,6 +80,22 @@
           <button value="ok" class="danger-fill" id="confirmOk">确定</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="ownerPrompt" class="owner-prompt" aria-labelledby="ownerPromptTitle">
+      <div class="owner-prompt-body">
+        <h2 id="ownerPromptTitle">确认设为主人 OpenID？</h2>
+        <p id="ownerPromptDesc">首次私聊已默认放行并回复，是否将这个 QQ 账号设为后续的机器人主人（管理员）？</p>
+        <div class="owner-prompt-card">
+          <div class="owner-prompt-row"><span>发送者 OpenID</span><code id="ownerPromptId" class="selectable"></code></div>
+          <div class="owner-prompt-row" id="ownerPromptPreviewRow"><span>收到消息</span><span id="ownerPromptPreview" class="selectable"></span></div>
+        </div>
+        <p class="note">设为后续主人后将加密保存到本机，之后仅主人及白名单账号可私聊机器人并使用管理指令。</p>
+        <div class="dialog-buttons">
+          <button type="button" id="ownerPromptCopy">复制 OpenID</button>
+          <button type="button" class="danger" id="ownerPromptReject">不设为主人</button>
+          <button type="button" class="primary" id="ownerPromptAccept">设为后续主人</button>
+        </div>
+      </div>
     </dialog>
     <div id="toast" role="status"></div>
     <script>

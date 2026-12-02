@@ -3038,6 +3038,198 @@ dialog[data-closing]::backdrop {
   height: 38px;
 }
 
+/* detected local AI CLIs (settings + login hint) */
+.backend-list {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.backend-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: var(--r-row);
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.backend-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-4);
+}
+.backend-dot.ok {
+  background: var(--live);
+  box-shadow: 0 0 0 4px var(--live-weak);
+}
+.backend-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.backend-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.backend-title code {
+  font: 500 11.5px/1 var(--mono);
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--ink-2);
+}
+.backend-state {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.backend-row.ok .backend-state {
+  color: var(--live);
+}
+.backend-path {
+  font: 400 11.5px/1.4 var(--mono);
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.login-backends {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r-field);
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.login-backends.ok {
+  box-shadow: inset 0 0 0 1px var(--live-weak);
+  color: var(--ink);
+}
+
+/* owner binding / blocked private-chat notice floating beneath the top bar */
+.owner-banner {
+  position: absolute;
+  top: calc(12px + var(--bar-h) + 8px);
+  left: var(--edge);
+  right: var(--edge);
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--r-panel);
+  background: linear-gradient(180deg, var(--glass-hi), var(--glass));
+  backdrop-filter: blur(22px) saturate(1.9);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim),
+    inset 0 0 0 1px var(--glass-edge),
+    var(--glass-shadow);
+  color: var(--ink);
+}
+.owner-banner[hidden],
+#app.login-open .owner-banner,
+#app.help-open .owner-banner {
+  display: none;
+}
+.owner-banner-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 0 4px var(--warn-weak);
+}
+.owner-banner.info .owner-banner-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-weak);
+}
+.owner-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.4;
+}
+.owner-banner-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.owner-banner-text span {
+  font-size: 12px;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.owner-banner.info .owner-banner-text span {
+  font-family: var(--sans);
+  white-space: normal;
+}
+.owner-banner-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+:root[data-theme="molten"] .owner-banner {
+  backdrop-filter: none;
+  background: linear-gradient(180deg, rgba(46, 10, 24, 0.94), rgba(14, 3, 8, 0.94));
+}
+
+.owner-prompt {
+  width: min(460px, 90vw);
+}
+.owner-prompt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.owner-prompt h2 {
+  font-size: 16px;
+  font-weight: 650;
+}
+.owner-prompt p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.owner-prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--r-row);
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.owner-prompt-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.owner-prompt-row > span:first-child {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.owner-prompt-row code {
+  font: 500 12.5px/1.4 var(--mono);
+  word-break: break-all;
+  color: var(--ink);
+}
+
 /* toasts: a capsule of glass low over the page */
 #toast {
   position: fixed;

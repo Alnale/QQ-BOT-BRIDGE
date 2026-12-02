@@ -236,7 +236,7 @@ static CliResult claude_attempt(const Turn *t, const char *convId, bool resume, 
 static void claude_dispatch_with(const Turn *t, ClaudeReply reply) {
   // In allowed groups the group's active model (chosen by the owner) answers all group members.
   // In private chats, Claude remains limited to the owner allowlist.
-  if (!str_eq(t->type, "group") && (!t->senderId || !*t->senderId || !strlist_has(&t->cfg->claudeAllowedUsers, t->senderId))) {
+  if (!str_eq(t->type, "group") && (!t->senderId || !*t->senderId || (!strlist_has(&t->cfg->claudeAllowedUsers, t->senderId) && !gateway_is_provisional_owner(t->senderId)))) {
     log_line("ERROR", tfmt("Claude backend refused for %s: not the owner", t->senderId ? t->senderId : "undefined"), NULL);
     reply(t, "Claude 仅对机器人管理员开放，发 /model default 可以换回 Gemini。", true);
     return;

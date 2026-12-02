@@ -1,4 +1,5 @@
 #include "core.h"
+#include "cli_detect.h"
 #include "fsx.h"
 #include "history.h"
 #include "net.h"
@@ -696,11 +697,12 @@ static char *model_without_lock(const Jv *state, const Config *cfg, const char *
     Resolved r = resolve_model_input(cfg->agyModel);
     model = r.modelId ? r.modelId : cfg->agyModel;
   }
+  const char *fallback = cli_detect_default_model(cfg);
   // A Gemini model agy no longer offers (Argon, Flash...) left in state.json falls back to the default.
   ParsedModel pm;
-  if (model && _strnicmp(model, "gemini", 6) == 0 && !parse_model_id(model, &pm)) model = "claude-code-sonnet-high";
+  if (model && _strnicmp(model, "gemini", 6) == 0 && !parse_model_id(model, &pm)) model = fallback;
   if (cfg && cfg->agyMcpClient && str_eq(backend_of(model), "agy")) return client_model_id(cfg->agyMcpClient);
-  return tdup(*model ? model : "claude-code-sonnet-high");
+  return tdup(*model ? model : fallback);
 }
 
 char *model_lock_client(const Jv *state, const char *chatKey) {

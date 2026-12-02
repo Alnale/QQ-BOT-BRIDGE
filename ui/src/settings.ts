@@ -1,6 +1,7 @@
 // 设置: how long resident processes stay, how many at once, starting with Windows, the data folder.
 import { api, inHost, post, transferCredentials } from './bridge.ts';
 import { app, on, refreshOverview } from './app.ts';
+import type { BackendProbe, DetectedBackends } from './types.ts';
 import { confirmDialog, h } from './util.ts';
 import { reduced, SPRING_SOFT } from './motion.ts';
 import { setThemePref, themePref, THEME_PREFS, type ThemePref } from './theme.ts';
@@ -61,6 +62,12 @@ let edited = false; // the fields hold what someone typed and has not saved yet
 const idleStep = stepper(idle, '分钟');
 const maxStep = stepper(max, '个');
 
+const backendList = h('div', { class: 'backend-list' });
+const backendDefault = h('span', { class: 'note' });
+const backendMsg = h('span', { class: 'msg', role: 'status' });
+const btnRescanBackends = h('button', { type: 'button', onclick: () => void rescanBackends() }, '重新扫描');
+let backendsBusy = false;
+
 type UpdateState = { version: string; state: string; automatic: boolean; pendingVersion?: string; error?: string };
 const updateText = h('span', { class: 'msg', role: 'status' });
 const updateVersion = h('span', { class: 'note' });
@@ -92,6 +99,8 @@ const btnImport = h('button', { type: 'button', disabled: true, onclick: () => o
 let credentials: Credentials | undefined;
 let credentialsLoading = false;
 let credentialsBusy = false;
+let credentialsDirty = false;
+let lastHostAuthKey = '';
 
 type Transfer = 'export' | 'import';
 type CredentialReply = Credentials & { ok?: boolean; error?: string; connectError?: string; cancelled?: boolean };
@@ -158,6 +167,18 @@ export function initSettings(root: HTMLElement): void {
         ),
         h(
           'section',
+          { id: 'settings-backends' },
+          h('div', { class: 'sheet-head' }, h('h2', null, '本地 AI 后端'), backendDefault),
+          backendList,
+          h('div', { class: 'row-buttons' }, btnRescanBackends, backendMsg),
+          h(
+            'p',
+            { class: 'note foot' },
+            '启动时自动静默扫描本机的 Claude Code（claude）、DeepSeek Harness（dsh）与 Antigravity（agy），包括未重启系统的用户 PATH 与常见安装目录，并自动选用可用后端作为默认模型。',
+          ),
+        ),
+        h(
+          'section',
           null,
           h('h2', null, '启动'),
           h('label', { class: 'check' }, autostart, '登录 Windows 时自动启动 QQ Bot（托盘运行，并启动机器人）'),
@@ -209,23 +230,98 @@ export function initSettings(root: HTMLElement): void {
     clearTimeout(updatePoll);
     if (app.page === 'settings' && inHost) {
       void updateAction();
-      if (app.host && !credentials) void loadCredentials();
+      if (app.host && !credentialsDirty && !credentialsBusy) void loadCredentials();
     } else {
       showSecret(false);
     }
+  });
+  on('credentials', () => {
+    credentialsDirty = false;
+    void loadCredentials();
   });
   on('host', () => {
     showThemePick();
     autostart.checked = !!app.host?.autostart;
     dataPath.textContent = app.host?.dataDir ? `数据文件夹：${app.host.dataDir}` : '';
-    if (!credentials) void loadCredentials();
+    const authKey = `${app.host?.signedIn ? 1 : 0}|${app.host?.needsCredentials ? 1 : 0}|${app.host?.ownerOpenidMissing ? 1 : 0}`;
+    if (!credentials || (authKey !== lastHostAuthKey && !credentialsDirty && !credentialsBusy)) {
+      lastHostAuthKey = authKey;
+      void loadCredentials();
+    } else {
+      lastHostAuthKey = authKey;
+    }
   });
   for (const input of [credAppId, credSecret, credOwner]) input.addEventListener('input', () => {
+    credentialsDirty = true;
     credMsg.textContent = '';
     syncCredentialForm();
   });
   showThemePick();
   fill();
+  renderBackends();
+}
+
+const BACKEND_ROWS: Array<{ key: 'claude' | 'deepseek' | 'agy'; name: string; cmd: string }> = [
+  { key: 'claude', name: 'Claude Code', cmd: 'claude' },
+  { key: 'deepseek', name: 'DeepSeek Harness', cmd: 'dsh' },
+  { key: 'agy', name: 'Antigravity', cmd: 'agy' },
+];
+
+function sourceText(p: BackendProbe): string {
+  if (!p.available) return '未检测到';
+  if (p.source === 'config') return '配置指定';
+  if (p.source === 'registry-path') return '用户 PATH 自动发现';
+  if (p.source === 'detected') return '安装目录自动发现';
+  return '已就绪';
+}
+
+function renderBackends(override?: DetectedBackends): void {
+  const b = override ?? app.overview?.backends;
+  if (!b) {
+    backendDefault.textContent = '扫描中…';
+    backendList.replaceChildren();
+    return;
+  }
+  const ready = BACKEND_ROWS.filter((r) => b[r.key]?.available).length;
+  backendDefault.textContent = ready ? `自动默认：${b.defaultModelLabel}` : '未检测到本地 CLI';
+  backendList.replaceChildren(
+    ...BACKEND_ROWS.map((row) => {
+      const p = b[row.key];
+      const ok = !!p?.available;
+      return h(
+        'div',
+        { class: `backend-row${ok ? ' ok' : ''}`, 'data-backend': row.key },
+        h('span', { class: `backend-dot${ok ? ' ok' : ''}`, 'aria-hidden': 'true' }),
+        h(
+          'div',
+          { class: 'backend-meta' },
+          h('div', { class: 'backend-title' }, h('strong', null, row.name), h('code', null, row.cmd), h('span', { class: 'backend-state' }, sourceText(p))),
+          h('div', { class: 'backend-path selectable', title: p?.path || '' }, ok ? p.path : '未在 PATH 或常见安装位置找到'),
+        ),
+      );
+    }),
+  );
+}
+
+async function rescanBackends(): Promise<void> {
+  if (backendsBusy) return;
+  backendsBusy = true;
+  btnRescanBackends.disabled = true;
+  backendMsg.className = 'msg';
+  backendMsg.textContent = '正在静默扫描本机 CLI…';
+  const r = await api<DetectedBackends>('/api/backends/rescan', {});
+  backendsBusy = false;
+  btnRescanBackends.disabled = false;
+  if (r.status === 200 && r.body) {
+    renderBackends(r.body);
+    const names = BACKEND_ROWS.filter((row) => r.body![row.key]?.available).map((row) => row.cmd);
+    backendMsg.className = names.length ? 'msg ok' : 'msg';
+    backendMsg.textContent = names.length ? `已检测到：${names.join(' / ')}` : '暂未检测到 claude / dsh / agy。';
+    void refreshOverview();
+  } else {
+    backendMsg.className = 'msg bad';
+    backendMsg.textContent = '扫描失败，请重试。';
+  }
 }
 
 async function updateAction(body?: { action: string; automatic?: boolean }): Promise<void> {
@@ -268,6 +364,7 @@ async function loadCredentials(): Promise<void> {
 
 function fillCredentials(c: Credentials): void {
   credentials = c;
+  credentialsDirty = false;
   credAppId.value = c.appId;
   credOwner.value = c.ownerOpenid ?? '';
   credSecret.value = '';
@@ -385,6 +482,7 @@ function copyAppId(): void {
 
 // Fills the fields from the gateway, except while they hold unsaved changes.
 function fill(): void {
+  renderBackends();
   const s = app.overview?.settings;
   if (!s || edited) return;
   idle.value = String(s.idleMinutes);

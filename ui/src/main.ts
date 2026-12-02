@@ -1,6 +1,6 @@
 // The QQ Bot window: header with the bot's state and start / restart / stop, the pages, the gateway
 // log and the status bar. Runs inside QQBot.exe (WebView2); see bridge.ts for how it talks to the bot.
-import { botAction, inHost, onEvent, onHost, ready } from './bridge.ts';
+import { api, botAction, inHost, onEvent, onHost, post, ready } from './bridge.ts';
 import { app, emit, on, refreshChats, refreshOverview, refreshSessions, setPageSwitcher, setSessions, type Page } from './app.ts';
 import { initChats, loadModelChoices } from './chats.ts';
 import { initClients } from './clients.ts';
@@ -56,6 +56,258 @@ function renderHeader(): void {
   $<HTMLButtonElement>('btnStart').disabled = running || busy || !!s.needsCredentials;
   $<HTMLButtonElement>('btnRestart').disabled = !running || busy;
   $<HTMLButtonElement>('btnStop').disabled = !running || busy;
+  renderOwnerBanner();
+}
+
+let dismissedMissingHint = false;
+let ownerActionBusy = false;
+let lastOwnerBannerKey = '';
+let promptedOwnerId = '';
+let activePromptOwnerId = '';
+
+function openOwnerPrompt(openid: string, preview: string): void {
+  const dlg = $<HTMLDialogElement>('ownerPrompt');
+  activePromptOwnerId = openid;
+  $('ownerPromptId').textContent = openid;
+  $('ownerPromptPreview').textContent = preview || '';
+  $('ownerPromptPreviewRow').hidden = !preview;
+  for (const id of ['ownerPromptCopy', 'ownerPromptReject', 'ownerPromptAccept']) $<HTMLButtonElement>(id).disabled = ownerActionBusy;
+  $('ownerPromptAccept').textContent = ownerActionBusy ? '正在保存…' : '设为后续主人';
+  if (!dlg.open) dlg.showModal();
+}
+
+function syncOwnerPrompt(): void {
+  const dlg = $<HTMLDialogElement>('ownerPrompt');
+  const s = app.host;
+  const pending = s?.state === 'online' ? s.pendingOwner ?? null : null;
+  if (!pending) {
+    promptedOwnerId = '';
+    activePromptOwnerId = '';
+    if (dlg.open) dlg.close();
+    return;
+  }
+  if (isLoginOpen() || isIntroOpen()) return;
+  if (dlg.open && activePromptOwnerId === pending.openid) {
+    openOwnerPrompt(pending.openid, pending.preview);
+    return;
+  }
+  if (promptedOwnerId !== pending.openid) {
+    promptedOwnerId = pending.openid;
+    openOwnerPrompt(pending.openid, pending.preview);
+  }
+}
+
+function initOwnerPrompt(): void {
+  const dlg = $<HTMLDialogElement>('ownerPrompt');
+  dlg.addEventListener('cancel', (e) => {
+    if (ownerActionBusy) e.preventDefault();
+  });
+  $('ownerPromptCopy').onclick = () => {
+    if (!activePromptOwnerId) return;
+    post({ kind: 'copy', text: activePromptOwnerId });
+    toast('已复制发送者 OpenID');
+  };
+  $('ownerPromptAccept').onclick = () => {
+    if (activePromptOwnerId) void approveBlockedOwner(activePromptOwnerId, false);
+  };
+  $('ownerPromptReject').onclick = () => {
+    if (activePromptOwnerId) void rejectPendingOwner(activePromptOwnerId);
+  };
+}
+
+function renderOwnerBanner(): void {
+  const banner = $('ownerBanner');
+  const s = app.host;
+  if (!s || !s.ownerOpenidMissing) dismissedMissingHint = false;
+  syncOwnerPrompt();
+  const pending = s?.state === 'online' ? s.pendingOwner ?? null : null;
+  const blocked = !pending && s?.state === 'online' ? s.blockedSender ?? null : null;
+  const showMissing = !pending && !blocked && s?.state === 'online' && !!s.ownerOpenidMissing && !dismissedMissingHint;
+  const key = pending
+    ? `pending|${pending.openid}|${pending.at}|${ownerActionBusy ? 1 : 0}`
+    : blocked
+      ? `blocked|${blocked.openid}|${blocked.at}|${blocked.ownerMissing ? 1 : 0}|${ownerActionBusy ? 1 : 0}`
+      : showMissing
+        ? 'missing'
+        : 'none';
+  if (key === lastOwnerBannerKey) return;
+  lastOwnerBannerKey = key;
+  if (key === 'none') {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  banner.hidden = false;
+  if (pending) {
+    const preview = pending.preview ? `（消息：${pending.preview}）` : '';
+    banner.className = 'owner-banner info';
+    banner.replaceChildren(
+      h('span', { class: 'owner-banner-dot', 'aria-hidden': 'true' }),
+      h(
+        'div',
+        { class: 'owner-banner-text' },
+        h('strong', null, `已默认放行首次私聊，等待确认是否设为后续主人${preview}`),
+        h('span', { class: 'selectable' }, `发送者 OpenID：${pending.openid}`),
+      ),
+      h(
+        'div',
+        { class: 'owner-banner-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'primary small',
+            disabled: ownerActionBusy,
+            onclick: () => void approveBlockedOwner(pending.openid, false),
+          },
+          ownerActionBusy ? '正在保存…' : '设为后续主人',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'small',
+            disabled: ownerActionBusy,
+            onclick: () => openOwnerPrompt(pending.openid, pending.preview),
+          },
+          '打开确认',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'ghost small',
+            disabled: ownerActionBusy,
+            onclick: () => void rejectPendingOwner(pending.openid),
+          },
+          '不设为',
+        ),
+      ),
+    );
+  } else if (blocked) {
+    const preview = blocked.preview ? `（消息：${blocked.preview}）` : '';
+    const desc = blocked.ownerMissing
+      ? `收到私聊但尚未设置主人 OpenID，已拦截${preview}`
+      : `收到非主人账号的私聊，已拦截${preview}`;
+    banner.className = 'owner-banner warn';
+    banner.replaceChildren(
+      h('span', { class: 'owner-banner-dot', 'aria-hidden': 'true' }),
+      h(
+        'div',
+        { class: 'owner-banner-text' },
+        h('strong', null, desc),
+        h('span', { class: 'selectable' }, `发送者 OpenID：${blocked.openid}`),
+      ),
+      h(
+        'div',
+        { class: 'owner-banner-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'primary small',
+            disabled: ownerActionBusy,
+            onclick: () => void approveBlockedOwner(blocked.openid, true),
+          },
+          ownerActionBusy ? '正在保存…' : '设为主人并放行',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'small',
+            disabled: ownerActionBusy,
+            onclick: () => {
+              post({ kind: 'copy', text: blocked.openid });
+              toast('已复制发送者 OpenID');
+            },
+          },
+          '复制 OpenID',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'ghost small',
+            disabled: ownerActionBusy,
+            onclick: () => void dismissBlockedOwner(),
+          },
+          '忽略',
+        ),
+      ),
+    );
+  } else {
+    banner.className = 'owner-banner info';
+    banner.replaceChildren(
+      h('span', { class: 'owner-banner-dot', 'aria-hidden': 'true' }),
+      h(
+        'div',
+        { class: 'owner-banner-text' },
+        h('strong', null, '尚未设置主人 OpenID：首次私聊会默认放行并弹窗确认'),
+        h('span', null, '现在用 QQ 给机器人发一条私聊即可直接对话，同时这里会弹窗询问是否将该账号设为后续主人。'),
+      ),
+      h(
+        'div',
+        { class: 'owner-banner-actions' },
+        h('button', { type: 'button', class: 'small', onclick: () => showPage('settings') }, '去设置'),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'ghost small',
+            onclick: () => {
+              dismissedMissingHint = true;
+              renderOwnerBanner();
+            },
+          },
+          '知道了',
+        ),
+      ),
+    );
+  }
+}
+
+async function approveBlockedOwner(openid: string, replay: boolean): Promise<void> {
+  if (ownerActionBusy) return;
+  ownerActionBusy = true;
+  renderOwnerBanner();
+  const r = await api<{ ok?: boolean; replayed?: boolean; error?: string }>('/api/credentials/set-owner', {
+    ownerOpenid: openid,
+    replay,
+  });
+  ownerActionBusy = false;
+  const dlg = $<HTMLDialogElement>('ownerPrompt');
+  if (r.status === 200 && r.body?.ok) {
+    if (dlg.open) dlg.close();
+    emit('credentials');
+    toast(r.body.replayed ? '已设为主人，正在处理刚才发来的消息' : '已将该账号设为后续主人 OpenID');
+    void refreshChats();
+    void refreshSessions();
+  } else {
+    toast(r.body?.error || '设置主人 OpenID 失败，请重试');
+  }
+  renderOwnerBanner();
+}
+
+async function rejectPendingOwner(openid: string): Promise<void> {
+  if (ownerActionBusy) return;
+  ownerActionBusy = true;
+  renderOwnerBanner();
+  await api('/api/credentials/reject-owner', { ownerOpenid: openid });
+  ownerActionBusy = false;
+  const dlg = $<HTMLDialogElement>('ownerPrompt');
+  if (dlg.open) dlg.close();
+  toast('已忽略该账号，后续不会再自动放行其私聊');
+  renderOwnerBanner();
+}
+
+async function dismissBlockedOwner(): Promise<void> {
+  if (ownerActionBusy) return;
+  ownerActionBusy = true;
+  renderOwnerBanner();
+  await api('/api/credentials/dismiss-blocked', {});
+  ownerActionBusy = false;
+  renderOwnerBanner();
 }
 
 async function runBot(action: 'start' | 'stop' | 'restart'): Promise<void> {
@@ -186,6 +438,7 @@ function main(): void {
   initLibrary($('page-library'));
   initPersonas($('page-personas'));
   initLogin();
+  initOwnerPrompt();
   initHelp($('help-screen'));
   initGatewayLog();
 
@@ -248,6 +501,7 @@ function main(): void {
     if (signedIn()) return arrive();
     openLogin('start', () => {
       arrive();
+      syncOwnerPrompt();
       if (app.host) checkWhatsNew(app.host, false);
     });
   };

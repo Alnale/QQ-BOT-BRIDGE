@@ -13,11 +13,12 @@
 // card over the whole window with the three wholly fused behind it, and a hole burns open through
 // it onto the app. No clip-paths and no opacity on the glass (WebView2 156): the corrosion fades in its shader.
 
-import { app } from './app.ts';
+import { app, emit } from './app.ts';
 import { api, inHost, transferCredentials } from './bridge.ts';
 import { decode } from './glitch.ts';
 import { marble, marbleLook, type Marble, type MarbleLook } from './marble.ts';
 import { EASE_OUT, reduced } from './motion.ts';
+import type { Overview } from './types.ts';
 import { confirmDialog, h } from './util.ts';
 
 interface Account {
@@ -51,7 +52,7 @@ const EDGES = 5;
 
 const inId = h('input', { id: 'login-app-id', type: 'text', placeholder: 'QQ 开放平台的 AppID', maxlength: 256, spellcheck: 'false', autocomplete: 'off' });
 const inSecret = h('input', { id: 'login-secret', type: 'password', placeholder: 'QQ 开放平台的 AppSecret', maxlength: 512, spellcheck: 'false', autocomplete: 'new-password' });
-const inOwner = h('input', { id: 'login-owner', type: 'text', placeholder: '可选：你的 QQ OpenID，用于私聊和管理', maxlength: 256, spellcheck: 'false', autocomplete: 'off' });
+const inOwner = h('input', { id: 'login-owner', type: 'text', placeholder: '可选（非 QQ 号）：留空登录，首次私聊默认放行并弹窗确认', maxlength: 256, spellcheck: 'false', autocomplete: 'off' });
 const cbRemember = h('input', { type: 'checkbox', checked: true });
 const cbAuto = h('input', { type: 'checkbox' });
 const btnLogin = h('button', { class: 'primary', type: 'submit' }, '登录');
@@ -119,6 +120,7 @@ const saved = h(
   h('h3', null, '已保存的账号', count),
   listEl,
   h('p', { class: 'login-note' }, '每个账号的 AppID、AppSecret 和主人 OpenID 分开加密保存在这台电脑上，只有当前 Windows 用户能读取。'),
+  h('p', { class: 'login-backends', id: 'login-backends' }, '正在静默检测本机 AI 后端…'),
 );
 const card = h('div', { class: 'whatsnew-card login-card' }, canvas, h('div', { class: 'whatsnew-glare', 'aria-hidden': 'true' }), flash, hero, h('div', { class: 'login-body' }, saved, form));
 const edges = Array.from({ length: EDGES }, (_, i) => h('div', { class: 'whatsnew-edge', 'aria-hidden': 'true', style: `--i:${(i + 1) / EDGES}` }));
@@ -142,6 +144,16 @@ let advance: { from: number; to: number; t0: number; ms: number } | null = null;
 let raf = 0;
 let last = 0;
 let melt: Melt | null = null;
+const loginAnims: Animation[] = [];
+
+function clearLoginAnims(): void {
+  for (const a of loginAnims.splice(0)) a.cancel();
+  for (const el of [root, stage, card, hero, form, saved]) {
+    for (const a of el.getAnimations()) a.cancel();
+    el.style.filter = '';
+    el.style.transform = '';
+  }
+}
 
 export function isLoginOpen(): boolean {
   return opened;
@@ -289,7 +301,7 @@ function enterApp(): void {
   if (reduced.matches) return swap();
   erodeTo(WILD, RUNAWAY, 2.2);
   for (const el of [hero, form, saved])
-    el.animate([{ filter: 'blur(0)' }, { filter: 'blur(12px)' }], { duration: RUNAWAY, easing: 'cubic-bezier(.5,0,.75,0)', fill: 'forwards' });
+    loginAnims.push(el.animate([{ filter: 'blur(0)' }, { filter: 'blur(12px)' }], { duration: RUNAWAY, easing: 'cubic-bezier(.5,0,.75,0)', fill: 'forwards' }));
   setTimeout(() => startMelt(swap), RUNAWAY);
 }
 
@@ -299,6 +311,7 @@ function enterApp(): void {
 // the app to change accounts.
 export function openLogin(how: 'start' | 'switch', then: (() => void) | null = null): void {
   if (opened) return;
+  if (melt) endMelt(melt);
   opened = true;
   mode = how;
   onEnter = then;
@@ -312,9 +325,10 @@ export function openLogin(how: 'start' | 'switch', then: (() => void) | null = n
   inSecret.value = '';
   corner.replaceChildren(...(how === 'switch' ? [btnBack] : []));
   setTitle(how === 'switch' ? '切换账号' : '登录 QQ 机器人');
-  for (const el of [hero, form, saved, stage]) for (const a of el.getAnimations()) a.cancel();
   document.getElementById('app')?.classList.add('login-open');
   document.body.append(root);
+  // Cancel after re-attaching so detached fill:forwards animations from the previous sign-in are cleared too.
+  clearLoginAnims();
   if (!field) field = marble(canvas, card);
   wake();
   arrive();
@@ -326,18 +340,19 @@ export function openLogin(how: 'start' | 'switch', then: (() => void) | null = n
 function arrive(): void {
   if (reduced.matches) return;
   look.burn = 0.9;
-  stage.animate([{ filter: 'blur(18px)', transform: 'translateY(18px)' }, { filter: 'blur(0)', transform: 'none' }], { duration: 700, easing: EASE_OUT });
+  loginAnims.push(stage.animate([{ filter: 'blur(18px)', transform: 'translateY(18px)' }, { filter: 'blur(0)', transform: 'none' }], { duration: 700, easing: EASE_OUT }));
   for (const [el, delay] of [
     [hero, 200],
     [saved, 300],
     [form, 380],
   ] as const)
-    el.animate([{ filter: 'blur(8px)', transform: 'translateY(10px)' }, { filter: 'blur(0)', transform: 'none' }], { duration: 560, delay, easing: EASE_OUT, fill: 'backwards' });
+    loginAnims.push(el.animate([{ filter: 'blur(8px)', transform: 'translateY(10px)' }, { filter: 'blur(0)', transform: 'none' }], { duration: 560, delay, easing: EASE_OUT, fill: 'backwards' }));
   decode(title, 720, 300);
 }
 
 function close(): void {
   clearTimeout(autoTimer);
+  clearLoginAnims();
   opened = false;
   root.remove();
   document.getElementById('app')?.classList.remove('login-open');
@@ -440,8 +455,25 @@ function setBusy(on: boolean): void {
   wake();
 }
 
+async function refreshBackendsHint(): Promise<void> {
+  const el = saved.querySelector<HTMLElement>('#login-backends');
+  if (!el || !inHost) return;
+  const r = await api<Overview>('/api/overview');
+  const b = r.status === 200 ? r.body?.backends : undefined;
+  if (!b) return;
+  const found: string[] = [];
+  if (b.claude?.available) found.push('Claude Code');
+  if (b.deepseek?.available) found.push('DeepSeek (dsh)');
+  if (b.agy?.available) found.push('Antigravity (agy)');
+  el.className = `login-backends${found.length ? ' ok' : ''}`;
+  el.textContent = found.length
+    ? `本机已就绪：${found.join(' · ')}（默认 ${b.defaultModelLabel}）`
+    : '未检测到本地 claude / dsh / agy（仍可登录并通过 MCP 客户端接入）';
+}
+
 async function refresh(start: boolean): Promise<void> {
   if (!inHost) return say('这个页面要在 QQBot.exe 里打开。', 'error');
+  void refreshBackendsHint();
   sub.textContent = '正在读取账号…';
   const r = await api<Accounts>('/api/accounts');
   if (!opened || !r.body || r.status !== 200) return;
@@ -482,6 +514,7 @@ async function cancelAuto(): Promise<void> {
 
 function signedInWith(d: Accounts): void {
   render(d);
+  emit('credentials');
   say(d.connectError ? `已登录，但机器人没能启动：${d.connectError}` : '登录成功', d.connectError ? 'error' : 'ok');
   // the app is there already when the screen was opened from it: it arrives again all the same
   if (!onEnter) onEnter = enterAgain;

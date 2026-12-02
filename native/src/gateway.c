@@ -2,6 +2,7 @@
 // answers the built-in commands and hands everything else to the chat's backend (backend.h).
 #include "actions.h"
 #include "backend.h"
+#include "cli_detect.h"
 #include "instance.h"
 #include "base.h"
 #include "claude.h"
@@ -340,6 +341,7 @@ typedef struct {
 } Incoming;
 
 static void incoming_free(Incoming *in) {
+  if (!in) return;
   free(in->type);
   free(in->targetId);
   free(in->senderId);
@@ -349,6 +351,103 @@ static void incoming_free(Incoming *in) {
   jv_free(in->messageScene);
   jv_free(in->raw);
   free(in);
+}
+
+static Incoming *incoming_clone(const Incoming *in) {
+  Incoming *copy = xcalloc(1, sizeof *copy);
+  copy->type = xstrdup(in->type);
+  copy->targetId = xstrdup(in->targetId);
+  copy->senderId = xstrdup(in->senderId);
+  copy->msgId = in->msgId ? xstrdup(in->msgId) : NULL;
+  copy->rawContent = xstrdup(in->rawContent ? in->rawContent : "");
+  copy->attachments = jv_clone(in->attachments);
+  copy->messageScene = jv_clone(in->messageScene);
+  copy->raw = jv_clone(in->raw);
+  return copy;
+}
+
+typedef struct {
+  char *senderId, *preview;
+  int64_t at;
+  Incoming *pending;
+} BlockedC2c;
+
+typedef struct {
+  char *senderId, *preview;
+  int64_t at;
+} PendingOwner;
+
+static BlockedC2c g_blockedC2c;
+static PendingOwner g_pendingOwner;
+static Jv *g_rejectedOwners; // set: openid -> true (for this run/session)
+void (*gateway_on_blocked_change)(void);
+
+static void notify_blocked_change(void) {
+  if (gateway_on_blocked_change) gateway_on_blocked_change();
+}
+
+static bool owner_was_rejected(const char *openid) {
+  return openid && *openid && g_rejectedOwners && jv_getb(g_rejectedOwners, openid);
+}
+
+void gateway_clear_pending_owner(void) {
+  bool had = g_pendingOwner.senderId != NULL;
+  free(g_pendingOwner.senderId);
+  free(g_pendingOwner.preview);
+  g_pendingOwner = (PendingOwner){0};
+  if (had) notify_blocked_change();
+}
+
+void gateway_reject_pending_owner(const char *openid) {
+  if (openid && *openid) {
+    if (!g_rejectedOwners) g_rejectedOwners = jv_obj();
+    jv_setb(g_rejectedOwners, openid, true);
+  }
+  gateway_clear_pending_owner();
+}
+
+bool gateway_is_provisional_owner(const char *openid) {
+  if (!g_running || !openid || !*openid || !g_pendingOwner.senderId) return false;
+  return str_eq(g_pendingOwner.senderId, openid);
+}
+
+Jv *gateway_pending_owner(void) {
+  if (!g_pendingOwner.senderId) return NULL;
+  const Config *cfg = config_load();
+  if (!g_running || *cfg->ownerOpenid || cfg->allowedUsers.len > 0) {
+    gateway_clear_pending_owner();
+    return NULL;
+  }
+  Jv *o = jv_obj();
+  jv_sets(o, "openid", g_pendingOwner.senderId);
+  jv_sets(o, "preview", g_pendingOwner.preview ? g_pendingOwner.preview : "");
+  jv_setn(o, "at", (double)g_pendingOwner.at);
+  jv_setb(o, "provisional", true);
+  return o;
+}
+
+void gateway_clear_blocked_c2c(void) {
+  bool had = g_blockedC2c.senderId != NULL;
+  free(g_blockedC2c.senderId);
+  free(g_blockedC2c.preview);
+  incoming_free(g_blockedC2c.pending);
+  g_blockedC2c = (BlockedC2c){0};
+  if (had) notify_blocked_change();
+}
+
+Jv *gateway_blocked_c2c(void) {
+  if (!g_blockedC2c.senderId) return NULL;
+  const Config *cfg = config_load();
+  if (!g_running || now_ms() - g_blockedC2c.at > 10LL * 60 * 1000 || strlist_has(&cfg->allowedUsers, g_blockedC2c.senderId)) {
+    gateway_clear_blocked_c2c();
+    return NULL;
+  }
+  Jv *o = jv_obj();
+  jv_sets(o, "openid", g_blockedC2c.senderId);
+  jv_sets(o, "preview", g_blockedC2c.preview ? g_blockedC2c.preview : "");
+  jv_setn(o, "at", (double)g_blockedC2c.at);
+  jv_setb(o, "ownerMissing", !*cfg->ownerOpenid);
+  return o;
 }
 
 typedef struct {
@@ -443,6 +542,7 @@ static void handle_incoming(void *arg) {
   char *trimmed = expand_command_alias(ttrim(render_mentions(in->rawContent, jv_get(in->raw, "mentions"))));
   bool isGroup = str_eq(type, "group");
 
+  bool provisionalOwner = false;
   if (isGroup) {
     if (!cfg->allowGroups) {
       log_info(tfmt("Blocked group message (ALLOW_GROUPS=false): group=%s sender=%s", targetId, senderId), NULL);
@@ -453,9 +553,40 @@ static void handle_incoming(void *arg) {
       goto done;
     }
   } else if (!strlist_has(&cfg->allowedUsers, senderId)) {
-    // Private chats are allowlisted: the configured owner plus guests from ALLOWED_USERS.
-    log_info(tfmt("Blocked unauthorized %s sender %s", type, senderId), NULL);
-    goto done;
+    // First-run convenience: when no ownerOpenid or ALLOWED_USERS is configured yet, provisionally
+    // allow the first private sender so their message works immediately, and prompt in the desktop UI
+    // to confirm whether to save this OpenID as the permanent owner.
+    bool canProvision = str_eq(type, "c2c") && !*cfg->ownerOpenid && cfg->allowedUsers.len == 0 &&
+                        senderId && *senderId && !str_eq(senderId, "unknown") && !owner_was_rejected(senderId) &&
+                        (!g_pendingOwner.senderId || str_eq(g_pendingOwner.senderId, senderId));
+    if (canProvision) {
+      provisionalOwner = true;
+      bool first = !g_pendingOwner.senderId;
+      free(g_pendingOwner.senderId);
+      free(g_pendingOwner.preview);
+      g_pendingOwner.senderId = xstrdup(senderId);
+      g_pendingOwner.preview = xstrdup(tslice(*trimmed ? trimmed : jv_len(in->attachments) ? "[附件]" : "[消息]", 80));
+      g_pendingOwner.at = now_ms();
+      if (first) log_info(tfmt("Provisionally allowing first private chat from %s (未设置主人 OpenID，已默认放行并等待桌面端确认)", senderId), NULL);
+      notify_blocked_change();
+    } else {
+      // Private chats are allowlisted: the configured owner plus guests from ALLOWED_USERS.
+      const char *hint = !*cfg->ownerOpenid
+                             ? " (尚未设置主人 OpenID，请在桌面端点击「设为主人并放行」或在「设置」中填入该 OpenID)"
+                             : " (不在允许私聊名单内；如这是你本人，可在桌面端更新主人 OpenID)";
+      log_info(tfmt("Blocked unauthorized %s sender %s%s", type, senderId, hint), NULL);
+      if (str_eq(type, "c2c") && senderId && *senderId && !str_eq(senderId, "unknown")) {
+        free(g_blockedC2c.senderId);
+        free(g_blockedC2c.preview);
+        incoming_free(g_blockedC2c.pending);
+        g_blockedC2c.senderId = xstrdup(senderId);
+        g_blockedC2c.preview = xstrdup(tslice(*trimmed ? trimmed : jv_len(in->attachments) ? "[附件]" : "[消息]", 80));
+        g_blockedC2c.at = now_ms();
+        g_blockedC2c.pending = incoming_clone(in);
+        notify_blocked_change();
+      }
+      goto done;
+    }
   }
   note_incoming_msg(msgId, type, cfg);
 
@@ -490,7 +621,7 @@ static void handle_incoming(void *arg) {
   if (*voiceText) parts[np++] = tfmt("[语音转文字] %s", voiceText);
   if (*extras.text) parts[np++] = extras.text;
   char *bodyText = tjoin(parts, np, "\n");
-  bool isAdmin = strlist_has(&cfg->adminUsers, senderId);
+  bool isAdmin = provisionalOwner || strlist_has(&cfg->adminUsers, senderId);
   const char *senderRole = author.roleLabel;
   char *senderLabel = NULL;
   Jv *quotedMessage = NULL;
@@ -917,7 +1048,7 @@ static void handle_incoming(void *arg) {
       goto cleanup;
     }
     Resolved r = ma.resolved;
-    if (is_claude_model(r.modelId) && !strlist_has(&cfg->claudeAllowedUsers, senderId)) {
+    if (is_claude_model(r.modelId) && !provisionalOwner && !strlist_has(&cfg->claudeAllowedUsers, senderId)) {
       say(&c, "Claude 仅对机器人管理员开放，暂时切不过去喵～", NULL, 0);
       goto cleanup;
     }
@@ -1338,6 +1469,8 @@ static void event_task(void *p) {
       if (chat) jv_setb(chat, "allowProactive", allow);
       state_commit(s);
     }
+  } else {
+    log_info(tfmt("Ignored unhandled QQ event %s", t), NULL);
   }
   free(ev->t);
   jv_free(ev->payload);
@@ -1345,6 +1478,21 @@ static void event_task(void *p) {
 }
 
 static void spawn_incoming(Incoming *in) { rt_spawn("qq-message", handle_incoming, in); }
+
+bool gateway_replay_blocked_c2c(const char *openid) {
+  if (!g_running || !openid || !*openid || !g_blockedC2c.pending || !str_eq(g_blockedC2c.senderId, openid)) return false;
+  bool fresh = now_ms() - g_blockedC2c.at <= 5LL * 60 * 1000;
+  Incoming *pending = g_blockedC2c.pending;
+  g_blockedC2c.pending = NULL;
+  gateway_clear_blocked_c2c();
+  if (!fresh) {
+    incoming_free(pending);
+    return false;
+  }
+  log_info(tfmt("Replaying previously blocked private message from newly configured owner %s", openid), NULL);
+  spawn_incoming(pending);
+  return true;
+}
 
 // Op 0 dispatches. Message events are checked for duplicates here, in arrival order, before they get
 // their own task; everything else goes straight to a task.
@@ -1735,6 +1883,10 @@ static void free_idle_slots(Slot **list) {
 void gateway_credentials_changed(void) {
   if (!g_running || g_reconnecting || !g_activeConfigKey || str_eq(connection_key(config_load()), g_activeConfigKey)) return;
   g_reconnecting = true;
+  gateway_clear_blocked_c2c();
+  gateway_clear_pending_owner();
+  jv_free(g_rejectedOwners);
+  g_rejectedOwners = NULL;
   uint64_t next = g_epoch + 1;
   g_webhookAuthenticated = false;
   end_connections();
@@ -1859,6 +2011,10 @@ void gateway_bot_stop(void) {
   if (!g_running) return;
   g_running = false;
   g_stopping = true;
+  gateway_clear_blocked_c2c();
+  gateway_clear_pending_owner();
+  jv_free(g_rejectedOwners);
+  g_rejectedOwners = NULL;
   for (Slot *s = g_claudeQ; s; s = s->next) queue_cancel(s);
   for (Slot *s = g_deepseekQ; s; s = s->next) queue_cancel(s);
   for (Slot *s = g_geminiQ; s; s = s->next) queue_cancel(s);
@@ -1888,6 +2044,7 @@ void gateway_boot(void) {
   jv_free(summary);
 
   const Config *cfg = config_load();
+  cli_detect_boot();
   start_http();
   g_booted = true;
   turns_init(cfg);

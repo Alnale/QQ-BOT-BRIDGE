@@ -118,3 +118,30 @@ test('owner platform operations, native replies and subscription changes through
   assert.ok(JSON.parse(stdout).some((e: any) => e.t === 'GROUP_MEMBER_ADD'));
 });
 
+test('a dsh-only installation defaults to DeepSeek without needing .env AGY_MODEL', async (t) => {
+  const h = new Harness();
+  t.after(() => h.stop());
+  await h.start({ CLAUDE_BIN: '', AGY_BIN: '', AGY_MODEL: '', DSH_PROVIDER: 'deepseek-account' });
+  await h.ready();
+  h.c2c('dsh-default-1', '测试默认DeepSeek');
+  const reply = await h.waitFor(
+    () => h.ownerReplies('dsh-default-1').find((c) => String(c.body?.content ?? '').includes('DeepSeek假装回答')),
+    12000,
+    'dsh default reply',
+  );
+  assert.match(String(reply.body?.content ?? ''), /测试默认DeepSeek/);
+  const calls = h.jsonl('dsh-calls.jsonl');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, '["deepseek-account","deepseek-flash"]');
+
+  // Silent scan status is exposed on /api/overview and refreshable via /api/backends/rescan.
+  const headers = { authorization: `Bearer ${MCP_TOKEN}`, 'content-type': 'application/json' };
+  const ov = await (await fetch(`http://127.0.0.1:${h.mcpPort}/api/overview`, { headers })).json();
+  assert.equal(ov.backends?.deepseek?.available, true);
+  assert.equal(ov.backends?.defaultModel, 'deepseek-flash-high');
+  const rescanned = await (await fetch(`http://127.0.0.1:${h.mcpPort}/api/backends/rescan`, { method: 'POST', headers, body: '{}' })).json();
+  assert.equal(rescanned.deepseek?.available, true);
+  assert.ok(rescanned.scannedAt >= ov.backends.scannedAt);
+});
+
+

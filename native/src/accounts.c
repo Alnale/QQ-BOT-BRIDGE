@@ -328,3 +328,11 @@ bool accounts_boot(void) {
   }
   return has && autoLogin;
 }
+
+void accounts_sync_owner(const char *appId, const char *ownerOpenid) {
+  if (!appId || !*appId) return;
+  Jv *store = load_store();
+  Jv *a = find(store, "appId", appId);
+  if (a && set_if(a, "ownerOpenid", ownerOpenid ? ownerOpenid : "")) save_store(store);
+  free_store(store);
+}
