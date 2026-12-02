@@ -827,6 +827,11 @@ test('signing in without owner OpenID provisionally allows first private chat, p
     await h.ready();
     await page.untilTrue('!document.getElementById("login")', 'login screen closed');
     await page.until('header', (s) => s.includes('已连接 QQ'), 'connected after login');
+    // First-run reminder dialog appears when ownerOpenid is empty.
+    await page.untilTrue('document.getElementById("ownerGuide").open', 'first-run owner guide modal opened');
+    await page.until('#ownerGuide', (s) => s.includes('私聊一次') && s.includes('激活完整功能'), 'owner guide copy shown');
+    await page.click('#ownerGuideOk');
+    await page.untilTrue('!document.getElementById("ownerGuide").open', 'owner guide closed');
     await page.until('#ownerBanner', (s) => s.includes('尚未设置主人 OpenID'), 'missing-owner notice shown');
 
     // Settings form refreshed with the account signed in on the login screen.
@@ -835,17 +840,41 @@ test('signing in without owner OpenID provisionally allows first private chat, p
     assert.equal(await page.js("document.getElementById('qq-app-id').value"), appId);
     await page.until('#settings-backends', (s) => s.includes('DeepSeek Harness') && s.includes('DeepSeek V4.1 Flash'), 'detected backends shown in settings');
 
-    // First private message before ownerOpenid is set -> provisionally allowed & answered by dsh immediately,
-    // AND the confirmation modal opens asking whether to keep this OpenID as the permanent owner.
+    // Stranger A sends a private message first -> provisionally allowed ONCE and triggers modal.
+    const firstStranger = 'TEMP-STRANGER-A';
+    h.c2c('temp-a-1', '我是路人A第一次', { author: { user_openid: firstStranger } });
+    const aReply = await h.waitFor(
+      () => h.sentTo(`/v2/users/${firstStranger}`).find((c) => c.body?.msg_id === 'temp-a-1' && String(c.body?.content ?? '').includes('DeepSeek假装回答')),
+      15000,
+      'first provisional private message answered once by dsh',
+    );
+    assert.match(String(aReply.body?.content ?? ''), /我是路人A第一次/);
+    await page.untilTrue('document.getElementById("ownerPrompt").open', 'owner confirmation modal opened for stranger A');
+    await page.until('#ownerPromptId', (s) => s.includes(firstStranger), 'modal shows stranger A openid');
+
+    // Second private message from A before confirmation MUST be blocked (only 1 reply allowed).
+    h.c2c('temp-a-2', '路人A第二次', { author: { user_openid: firstStranger } });
+    await sleep(600);
+    assert.equal(h.sentTo(`/v2/users/${firstStranger}`).filter((c) => c.body?.msg_id === 'temp-a-2').length, 0);
+
+    // Reject stranger A -> modal closes; next OTHER sender (real owner) can still trigger provisional 1-reply + modal.
+    await page.click('#ownerPromptReject');
+    await page.untilTrue('!document.getElementById("ownerPrompt").open', 'modal closed after rejecting stranger A');
+
     h.c2c('first-c2c', '你好DSH', { author: { user_openid: owner } });
     const reply = await h.waitFor(
       () => h.sentTo(`/v2/users/${owner}`).find((c) => c.body?.msg_id === 'first-c2c' && String(c.body?.content ?? '').includes('DeepSeek假装回答')),
       15000,
-      'first private message provisionally answered by dsh',
+      'real owner provisionally answered once after previous rejection',
     );
     assert.match(String(reply.body?.content ?? ''), /你好DSH/);
-    await page.untilTrue('document.getElementById("ownerPrompt").open', 'owner confirmation modal opened');
-    await page.until('#ownerPromptId', (s) => s.includes(owner), 'modal shows sender openid');
+    await page.untilTrue('document.getElementById("ownerPrompt").open', 'owner confirmation modal reopened for real owner');
+    await page.until('#ownerPromptId', (s) => s.includes(owner), 'modal shows real owner openid');
+
+    // Second message from real owner before clicking accept is also blocked (strict 1-reply limit).
+    h.c2c('owner-before-accept', '确认前第二条', { author: { user_openid: owner } });
+    await sleep(600);
+    assert.equal(h.sentTo(`/v2/users/${owner}`).filter((c) => c.body?.msg_id === 'owner-before-accept').length, 0);
 
     // Confirm saving as permanent owner.
     await page.click('#ownerPromptAccept');
@@ -853,7 +882,13 @@ test('signing in without owner OpenID provisionally allows first private chat, p
     await page.untilTrue('document.getElementById("ownerBanner").hidden', 'owner banner hidden after confirmation');
     await page.untilTrue(`document.getElementById('qq-owner-openid').value === ${JSON.stringify(owner)}`, 'settings owner input updated');
 
-    // Once ownerOpenid is saved, other strangers are strictly blocked.
+    // After confirmation, owner can chat normally again, while other strangers are strictly blocked.
+    h.c2c('owner-after-accept', '确认后继续聊', { author: { user_openid: owner } });
+    await h.waitFor(
+      () => h.sentTo(`/v2/users/${owner}`).find((c) => c.body?.msg_id === 'owner-after-accept' && String(c.body?.content ?? '').includes('DeepSeek假装回答')),
+      15000,
+      'confirmed owner can keep chatting',
+    );
     h.c2c('stranger-after-owner', '陌生人测试', { author: { user_openid: stranger } });
     await sleep(600);
     assert.equal(h.sentTo(`/v2/users/${stranger}`).length, 0);

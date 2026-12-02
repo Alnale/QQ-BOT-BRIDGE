@@ -40,7 +40,7 @@ Jv *gateway_blocked_c2c(void);           // recent unauthorized C2C sender (call
 void gateway_clear_blocked_c2c(void);
 bool gateway_replay_blocked_c2c(const char *openid); // replays the last blocked message from openid if fresh
 Jv *gateway_pending_owner(void);         // provisionally allowed first-run C2C sender awaiting confirmation (caller frees), or NULL
-bool gateway_is_provisional_owner(const char *openid);
+bool gateway_is_provisional_owner(const char *openid, const char *msgId);
 void gateway_clear_pending_owner(void);
 void gateway_reject_pending_owner(const char *openid);
 extern void (*gateway_on_blocked_change)(void);

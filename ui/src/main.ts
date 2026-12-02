@@ -64,8 +64,11 @@ let ownerActionBusy = false;
 let lastOwnerBannerKey = '';
 let promptedOwnerId = '';
 let activePromptOwnerId = '';
+let ownerGuideShown = false;
 
 function openOwnerPrompt(openid: string, preview: string): void {
+  const guide = $<HTMLDialogElement>('ownerGuide');
+  if (guide.open) guide.close();
   const dlg = $<HTMLDialogElement>('ownerPrompt');
   activePromptOwnerId = openid;
   $('ownerPromptId').textContent = openid;
@@ -78,12 +81,21 @@ function openOwnerPrompt(openid: string, preview: string): void {
 
 function syncOwnerPrompt(): void {
   const dlg = $<HTMLDialogElement>('ownerPrompt');
+  const guide = $<HTMLDialogElement>('ownerGuide');
   const s = app.host;
+  if (!s || !s.signedIn || !s.ownerOpenidMissing) {
+    ownerGuideShown = false;
+    if (guide.open) guide.close();
+  }
   const pending = s?.state === 'online' ? s.pendingOwner ?? null : null;
   if (!pending) {
     promptedOwnerId = '';
     activePromptOwnerId = '';
     if (dlg.open) dlg.close();
+    if (s?.state === 'online' && s.signedIn && s.ownerOpenidMissing && !ownerGuideShown && !isLoginOpen() && !isIntroOpen() && !document.querySelector('dialog[open], .whatsnew')) {
+      ownerGuideShown = true;
+      guide.showModal();
+    }
     return;
   }
   if (isLoginOpen() || isIntroOpen()) return;
@@ -98,6 +110,12 @@ function syncOwnerPrompt(): void {
 }
 
 function initOwnerPrompt(): void {
+  const guide = $<HTMLDialogElement>('ownerGuide');
+  $('ownerGuideOk').onclick = () => guide.close();
+  $('ownerGuideSettings').onclick = () => {
+    guide.close();
+    showPage('settings');
+  };
   const dlg = $<HTMLDialogElement>('ownerPrompt');
   dlg.addEventListener('cancel', (e) => {
     if (ownerActionBusy) e.preventDefault();
@@ -146,7 +164,7 @@ function renderOwnerBanner(): void {
       h(
         'div',
         { class: 'owner-banner-text' },
-        h('strong', null, `已默认放行首次私聊，等待确认是否设为后续主人${preview}`),
+        h('strong', null, `临时主人已放行一次私聊，等待确认是否设为后续主人${preview}`),
         h('span', { class: 'selectable' }, `发送者 OpenID：${pending.openid}`),
       ),
       h(
@@ -243,8 +261,8 @@ function renderOwnerBanner(): void {
       h(
         'div',
         { class: 'owner-banner-text' },
-        h('strong', null, '尚未设置主人 OpenID：首次私聊会默认放行并弹窗确认'),
-        h('span', null, '现在用 QQ 给机器人发一条私聊即可直接对话，同时这里会弹窗询问是否将该账号设为后续主人。'),
+        h('strong', null, '尚未设置主人 OpenID：请用主人 QQ 私聊机器人一次以自动获取并激活完整功能'),
+        h('span', null, '首次私聊会作为临时主人回复一次并弹窗确认；未确认前仅限回复一次。'),
       ),
       h(
         'div',
@@ -297,7 +315,7 @@ async function rejectPendingOwner(openid: string): Promise<void> {
   ownerActionBusy = false;
   const dlg = $<HTMLDialogElement>('ownerPrompt');
   if (dlg.open) dlg.close();
-  toast('已忽略该账号，后续不会再自动放行其私聊');
+  toast('已忽略该账号；若下一次有其他账号私聊，仍会作为临时主人回复一次并弹窗确认');
   renderOwnerBanner();
 }
 

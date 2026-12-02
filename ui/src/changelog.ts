@@ -12,6 +12,16 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: '2.5.1',
+    date: '2026-12',
+    title: '无主人 ID 首次激活与单次临时放行优化',
+    items: [
+      '首次使用且未填写主人 OpenID 时，连接成功后主动弹出提醒：用主人 QQ 与 QQ Bot 私聊一次即可自动获取 OpenID 并激活完整功能',
+      '无主人 ID 时的临时主人私聊严格限制为仅回复一次，未确认前不会继续回复后续消息',
+      '在确认弹窗点击「不设为主人」后，下一次其他账号私聊仍可作为临时主人仅限回复一次并再次触发确认弹窗',
+    ],
+  },
+  {
     version: '2.5.0',
     date: '2026-12',
     title: '零配置上手：静默扫描本地 CLI 与首次私聊放行',

@@ -81,15 +81,26 @@
         </div>
       </form>
     </dialog>
+    <dialog id="ownerGuide" class="owner-prompt" aria-labelledby="ownerGuideTitle">
+      <div class="owner-prompt-body">
+        <h2 id="ownerGuideTitle">首次使用提醒：激活主人权限</h2>
+        <p>当前尚未设置主人 OpenID。若无主人 ID，请直接用主人 QQ 和 QQ Bot 私聊一次，网关会自动获取该账号的 OpenID 并弹窗确认，保存后即可激活完整功能。</p>
+        <p class="note">未确认前，每次临时放行仅限私聊回复一次；如收到非本人私聊点「不设为主人」，后续其他账号私聊仍可重新触发获取。</p>
+        <div class="dialog-buttons">
+          <button type="button" id="ownerGuideSettings">手动填写</button>
+          <button type="button" class="primary" id="ownerGuideOk">我知道了</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="ownerPrompt" class="owner-prompt" aria-labelledby="ownerPromptTitle">
       <div class="owner-prompt-body">
         <h2 id="ownerPromptTitle">确认设为主人 OpenID？</h2>
-        <p id="ownerPromptDesc">首次私聊已默认放行并回复，是否将这个 QQ 账号设为后续的机器人主人（管理员）？</p>
+        <p id="ownerPromptDesc">该账号已作为临时主人放行本次私聊（仅限回复一次）。是否将其设为后续的机器人主人以激活完整功能？</p>
         <div class="owner-prompt-card">
           <div class="owner-prompt-row"><span>发送者 OpenID</span><code id="ownerPromptId" class="selectable"></code></div>
           <div class="owner-prompt-row" id="ownerPromptPreviewRow"><span>收到消息</span><span id="ownerPromptPreview" class="selectable"></span></div>
         </div>
-        <p class="note">设为后续主人后将加密保存到本机，之后仅主人及白名单账号可私聊机器人并使用管理指令。</p>
+        <p class="note">设为后续主人后将加密保存到本机；若点击「不设为主人」，本次不会保存，下一次其他账号私聊仍可作为临时主人触发一次回复与弹窗确认。</p>
         <div class="dialog-buttons">
           <button type="button" id="ownerPromptCopy">复制 OpenID</button>
           <button type="button" class="danger" id="ownerPromptReject">不设为主人</button>

@@ -373,7 +373,7 @@ typedef struct {
 } BlockedC2c;
 
 typedef struct {
-  char *senderId, *preview;
+  char *senderId, *msgId, *preview;
   int64_t at;
 } PendingOwner;
 
@@ -393,6 +393,7 @@ static bool owner_was_rejected(const char *openid) {
 void gateway_clear_pending_owner(void) {
   bool had = g_pendingOwner.senderId != NULL;
   free(g_pendingOwner.senderId);
+  free(g_pendingOwner.msgId);
   free(g_pendingOwner.preview);
   g_pendingOwner = (PendingOwner){0};
   if (had) notify_blocked_change();
@@ -406,9 +407,10 @@ void gateway_reject_pending_owner(const char *openid) {
   gateway_clear_pending_owner();
 }
 
-bool gateway_is_provisional_owner(const char *openid) {
+bool gateway_is_provisional_owner(const char *openid, const char *msgId) {
   if (!g_running || !openid || !*openid || !g_pendingOwner.senderId) return false;
-  return str_eq(g_pendingOwner.senderId, openid);
+  if (!str_eq(g_pendingOwner.senderId, openid)) return false;
+  return !msgId || !*msgId || (g_pendingOwner.msgId && str_eq(g_pendingOwner.msgId, msgId));
 }
 
 Jv *gateway_pending_owner(void) {
@@ -554,28 +556,33 @@ static void handle_incoming(void *arg) {
     }
   } else if (!strlist_has(&cfg->allowedUsers, senderId)) {
     // First-run convenience: when no ownerOpenid or ALLOWED_USERS is configured yet, provisionally
-    // allow the first private sender so their message works immediately, and prompt in the desktop UI
-    // to confirm whether to save this OpenID as the permanent owner.
-    bool canProvision = str_eq(type, "c2c") && !*cfg->ownerOpenid && cfg->allowedUsers.len == 0 &&
-                        senderId && *senderId && !str_eq(senderId, "unknown") && !owner_was_rejected(senderId) &&
-                        (!g_pendingOwner.senderId || str_eq(g_pendingOwner.senderId, senderId));
+    // allow ONE private message from the first unrejected sender so their message works immediately,
+    // and prompt in the desktop UI to confirm whether to save this OpenID as the permanent owner.
+    // Further messages wait until the user confirms; if rejected, a subsequent other sender can try once.
+    bool noAllowlist = str_eq(type, "c2c") && !*cfg->ownerOpenid && cfg->allowedUsers.len == 0 &&
+                       senderId && *senderId && !str_eq(senderId, "unknown");
+    bool canProvision = noAllowlist && !g_pendingOwner.senderId && !owner_was_rejected(senderId);
     if (canProvision) {
       provisionalOwner = true;
-      bool first = !g_pendingOwner.senderId;
-      free(g_pendingOwner.senderId);
-      free(g_pendingOwner.preview);
       g_pendingOwner.senderId = xstrdup(senderId);
+      g_pendingOwner.msgId = msgId ? xstrdup(msgId) : NULL;
       g_pendingOwner.preview = xstrdup(tslice(*trimmed ? trimmed : jv_len(in->attachments) ? "[附件]" : "[消息]", 80));
       g_pendingOwner.at = now_ms();
-      if (first) log_info(tfmt("Provisionally allowing first private chat from %s (未设置主人 OpenID，已默认放行并等待桌面端确认)", senderId), NULL);
+      log_info(tfmt("Provisionally allowing 1 private message from %s (未设置主人 OpenID，临时主人仅限回复一次，等待桌面端确认)", senderId), NULL);
       notify_blocked_change();
+    } else if (noAllowlist && g_pendingOwner.senderId) {
+      const char *why = str_eq(g_pendingOwner.senderId, senderId)
+                            ? " (临时主人仅限回复一次，请在桌面端确认是否设为后续主人)"
+                            : " (当前已有待确认的临时主人，请在桌面端处理后再试)";
+      log_info(tfmt("Blocked unauthorized %s sender %s%s", type, senderId, why), NULL);
+      goto done;
     } else {
       // Private chats are allowlisted: the configured owner plus guests from ALLOWED_USERS.
       const char *hint = !*cfg->ownerOpenid
-                             ? " (尚未设置主人 OpenID，请在桌面端点击「设为主人并放行」或在「设置」中填入该 OpenID)"
+                             ? " (该账号已被拒绝设为主人，已拦截)"
                              : " (不在允许私聊名单内；如这是你本人，可在桌面端更新主人 OpenID)";
       log_info(tfmt("Blocked unauthorized %s sender %s%s", type, senderId, hint), NULL);
-      if (str_eq(type, "c2c") && senderId && *senderId && !str_eq(senderId, "unknown")) {
+      if (str_eq(type, "c2c") && senderId && *senderId && !str_eq(senderId, "unknown") && *cfg->ownerOpenid) {
         free(g_blockedC2c.senderId);
         free(g_blockedC2c.preview);
         incoming_free(g_blockedC2c.pending);
