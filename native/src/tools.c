@@ -73,6 +73,53 @@ static char *sender_of_msg(const char *chatKey, const char *msgId) {
   return out && *out ? out : NULL;
 }
 
+// Admin-only tools: enforce the owner whenever the call can be traced to a QQ message. A call
+// without msg_id comes from a local MCP client (trusted with the gateway token) and passes.
+static bool caller_is_admin(const char *chatKey, const char *msgId) {
+  char *sender = sender_of_msg(chatKey, msgId);
+  return !sender || is_owner(sender);
+}
+
+// A tool call may only send to the chat its triggering message came from; without a known
+// message (local MCP clients, console actions) there is nothing to bind and the call passes.
+static bool chat_is_msg_chat(const char *chatKey, const char *msgId) {
+  if (!msgId || !*msgId) return true;
+  Jv *s = state_read();
+  Jv *m = jv_get(jv_get(s, "inbox"), msgId);
+  const char *k = m ? jv_gets(m, "chatKey", NULL) : NULL;
+  bool ok = !k || !*k || (chatKey && str_eq(chatKey, k));
+  jv_free(s);
+  return ok;
+}
+
+// True when `file` resolves to a path inside `dir` (both made absolute first).
+static bool path_within_dir(const char *dir, const char *file) {
+  if (!dir || !*dir || !file || !*file) return false;
+  wchar_t *wd = u8_to_w(dir), *wf = u8_to_w(file);
+  wchar_t fullDir[MAX_PATH * 2], fullFile[MAX_PATH * 2];
+  DWORD dn = GetFullPathNameW(wd, MAX_PATH * 2, fullDir, NULL);
+  DWORD fn = GetFullPathNameW(wf, MAX_PATH * 2, fullFile, NULL);
+  free(wd);
+  free(wf);
+  if (!dn || dn >= MAX_PATH * 2 || !fn || fn >= MAX_PATH * 2) return false;
+  size_t dl = wcslen(fullDir);
+  if (dl && fullDir[dl - 1] != L'\\' && dl + 1 < MAX_PATH * 2) fullDir[dl++] = L'\\', fullDir[dl] = 0;
+  return wcslen(fullFile) > dl && _wcsnicmp(fullFile, fullDir, dl) == 0;
+}
+
+// The owner may send any local file; anyone else (a QQ group member driving the model) only
+// files that already live in the gateway's own media or library folders, never e.g. .env.
+static bool sender_may_send_path(const char *chatKey, const char *msgId, const char *filePath) {
+  if (!filePath || !*filePath) return true;
+  char *sender = sender_of_msg(chatKey, msgId);
+  if (!sender) return true; // local MCP client or no originating QQ message
+  if (is_owner(sender)) return true;
+  char *lib = data_path("library");
+  bool ok = path_within_dir(MEDIA_DIR, filePath) || path_within_dir(lib, filePath);
+  free(lib);
+  return ok;
+}
+
 static const char *sarg(const Jv *args, const char *key) {
   Jv *v = jv_get(args, key);
   return jv_is(v, JV_STR) ? v->s : NULL;
@@ -277,6 +324,7 @@ static Jv *call_shared_tool(const char *name, const Jv *args, const char *chatKe
   QErr e = {0};
   Jv *r = NULL;
   if (str_eq(tool, "send_card")) {
+    if (!chat_is_msg_chat(chatKey, msgId)) return *error = "chat_key 必须是当前消息所在的会话。", NULL;
     const char *privateTo = NULL;
     if (jv_truthy(jv_get(args, "private"))) {
       if (!str_eq(type, "group")) return *error = "private only applies in group chats.", NULL;
@@ -493,7 +541,10 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   char *error = NULL;
   if (out) goto done;
 
-  if (str_eq(name, "qq_bot_library")) { out = library_tool(args, persona); goto done; }
+  if (str_eq(name, "qq_bot_library")) {
+    if (!caller_is_admin(chatKey, msgId)) { out = text_error(OWNER_ONLY); goto done; }
+    out = library_tool(args, persona); goto done;
+  }
   if (str_eq(name, "qq_bot_platform")) {
     if (!is_owner(sender_of_msg(chatKey, msgId))) { out = text_error(OWNER_ONLY); goto done; }
     QErr e = {0};
@@ -513,6 +564,7 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   }
 
   if (str_eq(name, "qq_bot_reply")) {
+    if (!chat_is_msg_chat(chatKey, msgId)) { out = text_error("chat_key 必须是当前消息所在的会话。"); goto done; }
     if (jv_truthy(jv_get(args, "at_everyone")) && !is_owner(sender_of_msg(chatKey, msgId))) {
       out = text_error("at_everyone only works when the owner asked for it.");
       goto done;
@@ -577,12 +629,14 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   }
 
   if (str_eq(name, "qq_bot_send_media")) {
+    if (!chat_is_msg_chat(chatKey, msgId)) { out = text_error("chat_key 必须是当前消息所在的会话。"); goto done; }
     const char *privateTo;
     if (!private_target(args, &privateTo, &error)) {
       out = tool_error(name, error);
       goto done;
     }
     const char *filePath = sarg(args, "file_path"), *content = sarg(args, "content");
+    if (!sender_may_send_path(chatKey, msgId, filePath)) { out = text_error("非机器人管理员只能发送媒体目录或媒体库里的文件。"); goto done; }
     double ft = arg_num(args, "file_type");
     const Config *cfg = config_load();
     MediaOpts o = {.chatKey = chatKey, .filePath = filePath, .url = sarg(args, "url"), .fileType = isnan(ft) || !ft ? 1 : (int)ft,
@@ -609,6 +663,7 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   }
 
   if (str_eq(name, "qq_bot_reset_session")) {
+    if (!caller_is_admin(chatKey, msgId)) { out = text_error(OWNER_ONLY); goto done; }
     bool existed = false;
     if (!reset_gemini_context(chatKey, &existed)) { out = tool_error(name, STATE_SAVE_ERROR); goto done; }
     if (existed) ledger_cancel_chat(chatKey, "gemini", NULL);
@@ -621,6 +676,7 @@ Jv *handle_tool_call(const char *name, const Jv *args, const char *persona) {
   }
 
   if (str_eq(name, "qq_bot_set_model")) {
+    if (!caller_is_admin(chatKey, msgId)) { out = text_error(OWNER_ONLY); goto done; }
     out = set_model_result(args);
     goto done;
   }

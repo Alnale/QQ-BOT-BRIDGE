@@ -554,6 +554,12 @@ static void handle_incoming(void *arg) {
       log_info(tfmt("Blocked unauthorized group %s", targetId), NULL);
       goto done;
     }
+    // The model runs with the host's own permissions, so only the owner and the guests in
+    // ALLOWED_USERS may drive the bot from a group; other members are ignored even when they @ it.
+    if (!strlist_has(&cfg->allowedUsers, senderId)) {
+      log_info(tfmt("Blocked unauthorized group sender %s in %s (not in ALLOWED_USERS)", senderId && *senderId ? senderId : "unknown", targetId), NULL);
+      goto done;
+    }
   } else if (!strlist_has(&cfg->allowedUsers, senderId)) {
     // First-run convenience: when no ownerOpenid or ALLOWED_USERS is configured yet, provisionally
     // allow ONE private message from the first unrejected sender so their message works immediately,

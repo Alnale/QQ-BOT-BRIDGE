@@ -16,6 +16,7 @@ bool deepseek_store_commit(const char *chatKey, double epoch, const char *model,
 
 typedef struct {
   const char *type, *senderLabel, *senderRole, *text;
+  bool owner;                                                      // sender is the bot administrator
   const Jv *localMedia, *quotedMessage, *history, *groupContext;   // any may be NULL
 } PromptParts;
 char *build_claude_prompt(const PromptParts *p);    // temporary

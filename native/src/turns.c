@@ -109,7 +109,7 @@ static CliResult gemini_attempt(const Turn *t, GeminiCtx *g, const char *convId,
     else jv_del(ib, "carryoverHistory");
   }
   state_commit(s);
-  PromptParts pp = {.type = t->type, .senderLabel = t->senderLabel, .senderRole = t->senderRole, .text = t->text, .localMedia = t->localMedia,
+  PromptParts pp = {.type = t->type, .senderLabel = t->senderLabel, .senderRole = t->senderRole, .text = t->text, .owner = is_owner(t->senderId), .localMedia = t->localMedia,
                     .quotedMessage = t->quotedMessage, .history = carry, .groupContext = t->groupContext};
   Jv *card = persona_active(PERSONA_GEMINI);
   const char *text = jv_gets(card, "text", "");
@@ -223,7 +223,7 @@ static CliResult claude_attempt(const Turn *t, const char *convId, bool resume, 
   log_line("INFO", tfmt("Routing %s -> Claude %s (%s, resume=%s, carryover=%zu, stream=%s)", t->chatKey, convId, t->model, resume ? "true" : "false",
                         jv_len(history), streamer ? "true" : "false"),
            NULL);
-  PromptParts pp = {.type = t->type, .senderLabel = t->senderLabel, .senderRole = t->senderRole, .text = t->text, .localMedia = t->localMedia,
+  PromptParts pp = {.type = t->type, .senderLabel = t->senderLabel, .senderRole = t->senderRole, .text = t->text, .owner = is_owner(t->senderId), .localMedia = t->localMedia,
                     .quotedMessage = t->quotedMessage, .history = history, .groupContext = t->groupContext};
   // The first line names the chat and message, for QQ tools Claude Code may have registered itself.
   char *prompt = tfmt("[QQ] chat_key=%s msg_id=%s\n%s", t->chatKey, t->msgId ? t->msgId : "", build_claude_prompt(&pp));
@@ -377,7 +377,7 @@ static CliResult deepseek_attempt(const Turn *t, const char *convId, bool resume
   log_line("INFO", tfmt("Routing %s -> DeepSeek %s (%s, resume=%s, carryover=%zu, stream=%s)", t->chatKey, convId ? convId : "new", t->model,
                         resume ? "true" : "false", jv_len(history), streamer ? "true" : "false"),
            NULL);
-  PromptParts pp = {.type = t->type, .senderLabel = t->senderLabel, .senderRole = t->senderRole, .text = t->text, .localMedia = t->localMedia,
+  PromptParts pp = {.type = t->type, .senderLabel = t->senderLabel, .senderRole = t->senderRole, .text = t->text, .owner = is_owner(t->senderId), .localMedia = t->localMedia,
                     .quotedMessage = t->quotedMessage, .history = history, .groupContext = t->groupContext};
   Jv *card = persona_active(PERSONA_DEEPSEEK);
   const char *ptext = jv_gets(card, "text", "");

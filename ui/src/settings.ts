@@ -4,7 +4,7 @@ import { app, on, refreshChats, refreshOverview } from './app.ts';
 import { isGuestMode } from './login.ts';
 import type { BackendProbe, DetectedBackends, ModelChoice } from './types.ts';
 import { confirmDialog, h } from './util.ts';
-import { reduced, SPRING_SOFT } from './motion.ts';
+import { blurIn, EASE_OUT, reduced, SPRING_SOFT } from './motion.ts';
 import { setThemePref, themePref, THEME_PREFS, type ThemePref } from './theme.ts';
 import { openIntro } from './intro.ts';
 import { showWhatsNew } from './whatsnew.ts';
@@ -307,7 +307,11 @@ async function loadBackendModels(): Promise<void> {
   const r = await api<ModelChoice[]>('/api/models');
   if (r.status === 200 && Array.isArray(r.body) && r.body.length) {
     backendModels = r.body;
-    if (activeBackend) renderBackends(undefined, true);
+    if (activeBackend) {
+      picker?.resize.disconnect();
+      picker = null;
+      renderBackends(undefined, true);
+    }
   }
 }
 
@@ -361,18 +365,387 @@ function openBackendPicker(key: BackendKey): void {
   activeBackend = key;
   backendMsg.textContent = '';
   backendMsg.className = 'msg';
-  renderBackends(b, true, true);
+  renderBackends(b, true, 'open');
 }
 
 function closeBackendPicker(): void {
   if (backendsBusy) return;
+  const from = activeBackend;
   activeBackend = null;
   backendMsg.textContent = '';
   backendMsg.className = 'msg';
-  renderBackends(undefined, true, true);
+  renderBackends(undefined, true, 'close', from);
 }
 
-function renderBackends(override?: DetectedBackends, force = false, animate = false): void {
+// ---- the picker's motion ----
+//   - Opening: the card you clicked unfolds into the picker. A plate grows from the card to the two
+//     panes while the section's height glides to its new size; the other cards sink away and the
+//     picker's rows develop in one after another.
+//   - Choosing: the picker is not rebuilt. A lens of tinted glass glides to the chosen row, its
+//     leading edge running ahead and the trailing edge catching up, like a drop of liquid.
+//   - Closing (or saving): the panes fold back into their card, which takes the plate and, after a
+//     save, rings once.
+
+type BackendTransition = 'none' | 'open' | 'close' | 'saved';
+type Box = { x: number; y: number; w: number; h: number };
+
+type Picker = {
+  backend: BackendKey;
+  saved: string;
+  custom: boolean;
+  root: HTMLElement;
+  models: Map<string, HTMLButtonElement>;
+  modelGlass: HTMLElement;
+  tierGrid: HTMLElement;
+  tiers: Map<string, HTMLButtonElement>;
+  tierGlass: HTMLElement;
+  tierPrefix: string;
+  note: HTMLElement;
+  sub: HTMLElement;
+  save: HTMLButtonElement;
+  locks: HTMLButtonElement[];
+  shown: { prefix: string; tier: string };
+  resize: ResizeObserver;
+};
+let picker: Picker | null = null;
+let morphing: Animation[] = [];
+let sectionGrow: Animation | null = null;
+
+const glassBoxes = new WeakMap<HTMLElement, Box>();
+const glassMoves = new WeakMap<HTMLElement, Animation>();
+const offsetBox = (el: HTMLElement): Box => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+const boxFrame = (b: Box): Keyframe => ({ transform: `translate(${b.x}px, ${b.y}px)`, width: `${b.w}px`, height: `${b.h}px` });
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+// Moves a glass lens onto a row. The edge facing the way it travels gets there first and the other
+// catches up, so the lens stretches mid-flight and settles with a little give.
+function glide(glass: HTMLElement, target: HTMLElement | undefined, instant: boolean): void {
+  glassMoves.get(glass)?.cancel();
+  if (!target) {
+    glass.style.opacity = '0';
+    glassBoxes.delete(glass);
+    return;
+  }
+  const to = offsetBox(target);
+  const from = glassBoxes.get(glass);
+  glassBoxes.set(glass, to);
+  Object.assign(glass.style, boxFrame(to), { opacity: '1' });
+  if (instant || !from || reduced.matches) return;
+  if (from.x === to.x && from.y === to.y && from.w === to.w && from.h === to.h) return;
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const lead = 0.8;
+  const trail = 0.18;
+  const left = lerp(from.x, to.x, dx < 0 ? lead : trail);
+  const right = lerp(from.x + from.w, to.x + to.w, dx > 0 ? lead : trail);
+  const top = lerp(from.y, to.y, dy < 0 ? lead : trail);
+  const bottom = lerp(from.y + from.h, to.y + to.h, dy > 0 ? lead : trail);
+  glassMoves.set(glass, glass.animate(
+    [
+      { ...boxFrame(from), easing: 'cubic-bezier(.45,0,.55,1)' },
+      { ...boxFrame({ x: left, y: top, w: right - left, h: bottom - top }), offset: 0.42, easing: SPRING_SOFT },
+      boxFrame(to),
+    ],
+    { duration: 520 },
+  ));
+}
+
+// The dot of a newly chosen row lights up with a small pop.
+function popDot(row: HTMLElement | undefined): void {
+  const dot = row?.querySelector('.backend-pick-dot');
+  if (!dot || reduced.matches) return;
+  dot.animate([{ transform: 'scale(0.3)' }, { transform: 'scale(1.7)', offset: 0.45 }, { transform: 'none' }], { duration: 460, easing: SPRING_SOFT });
+}
+
+function setDeveloped(el: HTMLElement, text: string, animate: boolean): void {
+  if (el.textContent === text) return;
+  el.textContent = text;
+  if (animate && text) blurIn(el, 6, 260);
+}
+
+function sectionBox(el: Element): Box {
+  const s = backendsSection.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  return { x: r.left - s.left, y: r.top - s.top, w: r.width, h: r.height };
+}
+
+// A plain plate of glass laid over the section for the morph; it never holds text, so stretching it
+// costs nothing and nothing re-renders when it ends.
+function plate(from: Box, to: Box, kind: string, duration: number, fade: Keyframe[] = []): void {
+  const el = h('span', { class: `backend-plate ${kind}`, 'aria-hidden': 'true' });
+  backendsSection.append(el);
+  const frame = (b: Box): Keyframe => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+  const opacity = fade.length ? fade : [{ opacity: 1 }, { opacity: 0.85, offset: 0.55 }, { opacity: 0 }];
+  const move = el.animate([frame(from), frame(to)], { duration, easing: EASE_OUT, fill: 'forwards' });
+  const fadeAnim = el.animate(opacity, { duration, easing: 'linear', fill: 'forwards' });
+  morphing.push(move, fadeAnim);
+  void move.finished.catch(() => undefined).finally(() => el.remove());
+}
+
+function rise(el: Element | null | undefined, delay: number, dy = 8, duration = 460): void {
+  if (!el) return;
+  morphing.push(
+    el.animate(
+      [
+        { opacity: 0, transform: `translateY(${dy}px)`, filter: 'blur(3px)' },
+        { opacity: 1, transform: 'none', filter: 'blur(0)' },
+      ],
+      { duration, delay, easing: EASE_OUT, fill: 'backwards' },
+    ),
+  );
+}
+
+type Snapshot = { height: number; cards: Array<{ key: string; box: Box }>; area: Box | null };
+
+function snapshot(): Snapshot {
+  const height = backendsSection.getBoundingClientRect().height;
+  for (const a of morphing) a.cancel();
+  morphing = [];
+  for (const el of backendsSection.querySelectorAll('.backend-plate')) el.remove();
+  const cards = [...backendsSection.querySelectorAll<HTMLElement>('.backend-row')].map((el) => ({ key: el.dataset.backend ?? '', box: sectionBox(el) }));
+  const pickerEl = backendsSection.querySelector('.backend-picker');
+  return { height, cards, area: pickerEl ? sectionBox(pickerEl) : null };
+}
+
+function playMorph(before: Snapshot, transition: BackendTransition, key: BackendKey | null): void {
+  const height = backendsSection.getBoundingClientRect().height;
+  if (Math.abs(height - before.height) > 1) {
+    backendsSection.classList.add('morphing');
+    const grow = backendsSection.animate([{ height: `${before.height}px` }, { height: `${height}px` }], { duration: 480, easing: EASE_OUT });
+    sectionGrow = grow;
+    morphing.push(grow);
+    void grow.finished.catch(() => undefined).finally(() => {
+      if (sectionGrow === grow) backendsSection.classList.remove('morphing');
+    });
+  }
+
+  if (transition === 'open') {
+    const area = backendsSection.querySelector('.backend-picker');
+    const origin = before.cards.find((c) => c.key === key);
+    if (origin && area) plate(origin.box, sectionBox(area), 'lift', 460);
+    for (const card of before.cards) {
+      if (card.key === key) continue;
+      const shrunk = { x: card.box.x + card.box.w * 0.04, y: card.box.y + 6, w: card.box.w * 0.92, h: card.box.h * 0.92 };
+      plate(card.box, shrunk, 'sink', 240, [{ opacity: 0.9 }, { opacity: 0 }]);
+    }
+    const head = backendsSection.querySelector('.backend-picker-head');
+    if (head) [...head.children].forEach((el, i) => rise(el, 40 + i * 36, 6));
+    const panes = [...backendsSection.querySelectorAll('.backend-picker-pane')];
+    panes.forEach((pane, i) => rise(pane, 90 + i * 60, 10, 520));
+    [...backendsSection.querySelectorAll('.backend-pick-item')].forEach((el, i) => rise(el, 170 + i * 34, 6, 420));
+    [...backendsSection.querySelectorAll('.backend-tier-item')].forEach((el, i) => rise(el, 230 + i * 30, 6, 420));
+    for (const glass of backendsSection.querySelectorAll('.backend-glass'))
+      morphing.push(glass.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, delay: 360, easing: EASE_OUT, fill: 'backwards' }));
+    [...backendsSection.querySelectorAll('.backend-picker ~ :not(.backend-plate)')].forEach((el, i) => rise(el, 300 + i * 40, 6));
+    return;
+  }
+
+  // close / saved: the panes fold back into their card
+  const card = key ? backendsSection.querySelector<HTMLElement>(`.backend-row[data-backend="${key}"]`) : null;
+  if (before.area && card) plate(before.area, sectionBox(card), 'fold', 440, [{ opacity: 0.9 }, { opacity: 0.7, offset: 0.7 }, { opacity: 0 }]);
+  [...backendsSection.querySelectorAll('.backend-row')].forEach((el, i) => {
+    if (el === card) rise(el, 300, 0, 380);
+    else rise(el, 60 + i * 50, 10);
+  });
+  [...backendsSection.querySelectorAll('.backend-list ~ :not(.backend-plate)')].forEach((el, i) => rise(el, 160 + i * 40, 6));
+  if (transition === 'saved' && card) {
+    card.classList.add('just-set');
+    card.addEventListener('animationend', () => card.classList.remove('just-set'), { once: true });
+    const pill = card.querySelector('.backend-current-pill');
+    if (pill) morphing.push(pill.animate([{ opacity: 0, filter: 'blur(6px)' }, { opacity: 1, filter: 'blur(0)' }], { duration: 420, delay: 380, easing: EASE_OUT, fill: 'backwards' }));
+  }
+}
+
+function buildTiers(p: Picker, chosen: ModelChoice, animate: boolean): void {
+  const old = p.tiers;
+  const before = new Map<string, Box>();
+  for (const [tier, el] of old) before.set(tier, offsetBox(el));
+  const next = new Map<string, HTMLButtonElement>();
+  const fresh: HTMLButtonElement[] = [];
+  for (const tier of chosen.tiers) {
+    let el = old.get(tier);
+    if (!el) {
+      const info = TIER_INFO[tier] ?? { zh: tier, en: tier };
+      el = h(
+        'button',
+        {
+          type: 'button',
+          class: 'backend-tier-item',
+          role: 'radio',
+          'data-tier': tier,
+          onclick: () => {
+            draftTier = tier;
+            backendMsg.textContent = '';
+            renderBackends(backendsCache, true);
+          },
+        },
+        h('span', { class: 'backend-pick-dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'backend-tier-zh' }, info.zh),
+        h('span', { class: 'backend-tier-en' }, info.en),
+      );
+      fresh.push(el);
+    }
+    const mark = el.querySelector('.tier-item-default');
+    if (tier === chosen.defaultTier && !mark) el.append(h('span', { class: 'tier-item-default' }, '推荐'));
+    else if (tier !== chosen.defaultTier && mark) mark.remove();
+    next.set(tier, el);
+  }
+  p.tierGrid.replaceChildren(p.tierGlass, ...next.values());
+  p.tiers = next;
+  p.tierPrefix = chosen.prefix;
+  if (!animate || reduced.matches) return;
+  for (const [tier, el] of next) {
+    const was = before.get(tier);
+    if (!was) continue;
+    const now = offsetBox(el);
+    if (was.x !== now.x || was.y !== now.y)
+      el.animate([{ transform: `translate(${was.x - now.x}px, ${was.y - now.y}px)` }, { transform: 'none' }], { duration: 420, easing: SPRING_SOFT });
+  }
+  fresh.forEach((el, i) =>
+    el.animate(
+      [
+        { opacity: 0, transform: 'scale(0.92)', filter: 'blur(3px)' },
+        { opacity: 1, transform: 'none', filter: 'blur(0)' },
+      ],
+      { duration: 380, delay: i * 30, easing: EASE_OUT, fill: 'backwards' },
+    ),
+  );
+}
+
+// Brings the picker in line with the draft without rebuilding it.
+function updatePicker(b: DetectedBackends, instant: boolean): void {
+  const p = picker!;
+  const choices = modelsForBackend(p.backend);
+  const chosen = choices.find((c) => c.prefix === draftPrefix) ?? choices[0];
+  if (chosen && chosen.prefix !== draftPrefix) draftPrefix = chosen.prefix;
+  if (chosen && !chosen.tiers.includes(draftTier)) draftTier = chosen.tiers.includes('high') ? 'high' : chosen.defaultTier;
+  const draftId = chosen ? `${chosen.prefix}-${draftTier}` : '';
+  const isSameAsSaved = draftId === b.defaultModel && !!b.defaultModelCustom;
+  const draftText = chosen ? `${chosen.family} ${chosen.label} · ${TIER_INFO[draftTier]?.zh ?? draftTier}` : '';
+
+  if (chosen && chosen.prefix !== p.tierPrefix) buildTiers(p, chosen, !instant);
+  for (const [prefix, el] of p.models) {
+    const on = prefix === draftPrefix;
+    el.classList.toggle('selected', on);
+    el.setAttribute('aria-selected', String(on));
+    el.disabled = backendsBusy;
+  }
+  for (const [tier, el] of p.tiers) {
+    const on = tier === draftTier;
+    el.classList.toggle('selected', on);
+    el.setAttribute('aria-checked', String(on));
+    el.disabled = backendsBusy;
+  }
+  glide(p.modelGlass, p.models.get(draftPrefix), instant);
+  glide(p.tierGlass, p.tiers.get(draftTier), instant);
+  if (!instant) {
+    if (p.shown.prefix !== draftPrefix) popDot(p.models.get(draftPrefix));
+    if (p.shown.tier !== draftTier || p.shown.prefix !== draftPrefix) popDot(p.tiers.get(draftTier));
+  }
+  p.shown = { prefix: draftPrefix, tier: draftTier };
+  setDeveloped(p.note, draftText ? `已选：${draftText}` : '', !instant);
+  setDeveloped(p.sub, chosen ? `${chosen.family} ${chosen.label}` : '', !instant);
+  p.save.disabled = backendsBusy || !draftId || isSameAsSaved;
+  p.save.textContent = backendsBusy ? '正在保存…' : isSameAsSaved ? '已是当前默认' : '设为默认模型';
+  p.save.onclick = () => void saveDefaultModel(draftId);
+  for (const el of p.locks) el.disabled = backendsBusy;
+}
+
+function buildPicker(b: DetectedBackends, key: BackendKey): void {
+  const row = BACKEND_ROWS.find((r) => r.key === key)!;
+  const choices = modelsForBackend(key);
+  const savedParsed = parseModelChoice(b.defaultModel);
+  const models = new Map<string, HTMLButtonElement>();
+  for (const c of choices) {
+    const isSaved = savedParsed.choice?.prefix === c.prefix;
+    models.set(
+      c.prefix,
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'backend-pick-item',
+          role: 'option',
+          'data-prefix': c.prefix,
+          onclick: () => {
+            draftPrefix = c.prefix;
+            if (!c.tiers.includes(draftTier)) {
+              draftTier = isSaved && savedParsed.tier && c.tiers.includes(savedParsed.tier) ? savedParsed.tier : c.tiers.includes('high') ? 'high' : c.defaultTier;
+            }
+            backendMsg.textContent = '';
+            renderBackends(backendsCache, true);
+          },
+        },
+        h('span', { class: 'backend-pick-dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'backend-pick-name' }, `${c.family} ${c.label}`),
+        isSaved ? h('span', { class: 'backend-pick-badge' }, `当前默认 · ${TIER_INFO[savedParsed.tier ?? '']?.zh ?? savedParsed.tier ?? ''}`) : null,
+      ),
+    );
+  }
+  const modelGlass = h('span', { class: 'backend-glass', 'aria-hidden': 'true' });
+  const tierGlass = h('span', { class: 'backend-glass', 'aria-hidden': 'true' });
+  const tierGrid = h('div', { class: 'backend-tier-grid' });
+  const sub = h('span', { class: 'backend-picker-sub' });
+  const note = h('span', { class: 'note' });
+  const back = h('button', { type: 'button', class: 'ghost small backend-back', onclick: () => closeBackendPicker() }, '← 返回后端列表');
+  const save = h('button', { id: 'btnSaveDefaultModel', type: 'button', class: 'primary' }, '设为默认模型');
+  const restore = b.defaultModelCustom ? h('button', { type: 'button', class: 'ghost', onclick: () => void saveDefaultModel('') }, '恢复自动默认') : null;
+  const cancel = h('button', { type: 'button', class: 'ghost', onclick: () => closeBackendPicker() }, '取消');
+  const pickerEl = h(
+    'div',
+    { class: 'backend-picker' },
+    h(
+      'div',
+      { class: 'backend-picker-pane backend-picker-models', role: 'listbox', 'aria-label': `${row.name} 模型列表` },
+      h('div', { class: 'backend-picker-label' }, '模型列表'),
+      h('div', { class: 'backend-picker-list' }, modelGlass, ...models.values()),
+    ),
+    h(
+      'div',
+      { class: 'backend-picker-pane backend-picker-tiers', role: 'radiogroup', 'aria-label': '推理挡位' },
+      h('div', { class: 'backend-picker-label' }, '推理挡位', sub),
+      tierGrid,
+    ),
+  );
+
+  backendsSection.dataset.mode = 'picker';
+  backendsSection.replaceChildren(
+    h('div', { class: 'sheet-head backend-picker-head' }, back, h('h2', null, row.name), h('code', { class: 'backend-cmd-pill' }, row.cmd), note),
+    pickerEl,
+    h('div', { class: 'row-buttons' }, save, restore, cancel, backendMsg),
+    h('p', { class: 'note foot' }, '修改全局默认模型后立即生效，未单独指定模型的私聊与群聊将在下条消息自动使用所选模型与推理挡位。'),
+  );
+
+  picker?.resize.disconnect();
+  const p: Picker = {
+    backend: key,
+    saved: b.defaultModel,
+    custom: !!b.defaultModelCustom,
+    root: pickerEl,
+    models,
+    modelGlass,
+    tierGrid,
+    tiers: new Map(),
+    tierGlass,
+    tierPrefix: '',
+    note,
+    sub,
+    save,
+    locks: [back, cancel, ...(restore ? [restore] : [])],
+    shown: { prefix: '', tier: '' },
+    // the lenses sit in pixels: when the panes change width they jump to where their rows went
+    resize: new ResizeObserver(() => {
+      if (picker !== p) return;
+      glide(p.modelGlass, p.models.get(draftPrefix), true);
+      glide(p.tierGlass, p.tiers.get(draftTier), true);
+    }),
+  };
+  picker = p;
+  updatePicker(b, true);
+  p.resize.observe(pickerEl);
+}
+
+function renderBackends(override?: DetectedBackends, force = false, transition: BackendTransition = 'none', from: BackendKey | null = null): void {
   if (override) backendsCache = override;
   const b = override ?? app.overview?.backends ?? backendsCache;
   if (!b) {
@@ -391,121 +764,27 @@ function renderBackends(override?: DetectedBackends, force = false, animate = fa
   if (!force && renderKey === lastBackendsRenderKey) return;
   lastBackendsRenderKey = renderKey;
 
+  // a change of draft or of the busy state inside an open picker moves the lenses instead of rebuilding
+  if (
+    activeBackend &&
+    transition === 'none' &&
+    picker?.backend === activeBackend &&
+    picker.saved === b.defaultModel &&
+    picker.custom === !!b.defaultModelCustom &&
+    picker.root.isConnected
+  ) {
+    updatePicker(b, false);
+    return;
+  }
+
+  const animate = transition !== 'none' && !reduced.matches && backendsSection.isConnected;
+  const before = animate ? snapshot() : null;
+
   if (activeBackend) {
-    const row = BACKEND_ROWS.find((r) => r.key === activeBackend)!;
-    const choices = modelsForBackend(activeBackend);
-    const chosen = choices.find((c) => c.prefix === draftPrefix) ?? choices[0];
-    if (chosen && chosen.prefix !== draftPrefix) draftPrefix = chosen.prefix;
-    if (chosen && !chosen.tiers.includes(draftTier)) draftTier = chosen.tiers.includes('high') ? 'high' : chosen.defaultTier;
-    const draftId = chosen ? `${chosen.prefix}-${draftTier}` : '';
-    const savedParsed = parseModelChoice(b.defaultModel);
-    const isSameAsSaved = draftId === b.defaultModel && !!b.defaultModelCustom;
-    const draftText = chosen ? `${chosen.family} ${chosen.label} · ${TIER_INFO[draftTier]?.zh ?? draftTier}` : '';
-
-    const modelListEl = h(
-      'div',
-      { class: 'backend-picker-pane backend-picker-models', role: 'listbox', 'aria-label': `${row.name} 模型列表` },
-      h('div', { class: 'backend-picker-label' }, '模型列表'),
-      h(
-        'div',
-        { class: 'backend-picker-list' },
-        ...choices.map((c) => {
-          const isSelected = c.prefix === draftPrefix;
-          const isSaved = savedParsed.choice?.prefix === c.prefix;
-          return h(
-            'button',
-            {
-              type: 'button',
-              class: `backend-pick-item${isSelected ? ' selected' : ''}`,
-              role: 'option',
-              'aria-selected': String(isSelected),
-              'data-prefix': c.prefix,
-              disabled: backendsBusy,
-              onclick: () => {
-                draftPrefix = c.prefix;
-                if (!c.tiers.includes(draftTier)) {
-                  draftTier = isSaved && savedParsed.tier && c.tiers.includes(savedParsed.tier) ? savedParsed.tier : c.tiers.includes('high') ? 'high' : c.defaultTier;
-                }
-                backendMsg.textContent = '';
-                renderBackends(b, true);
-              },
-            },
-            h('span', { class: 'backend-pick-dot', 'aria-hidden': 'true' }),
-            h('span', { class: 'backend-pick-name' }, `${c.family} ${c.label}`),
-            isSaved ? h('span', { class: 'backend-pick-badge' }, `当前默认 · ${TIER_INFO[savedParsed.tier ?? '']?.zh ?? savedParsed.tier ?? ''}`) : null,
-          );
-        }),
-      ),
-    );
-
-    const tierListEl = h(
-      'div',
-      { class: 'backend-picker-pane backend-picker-tiers', role: 'radiogroup', 'aria-label': '推理挡位' },
-      h('div', { class: 'backend-picker-label' }, '推理挡位', chosen ? h('span', { class: 'backend-picker-sub' }, `${chosen.family} ${chosen.label}`) : null),
-      h(
-        'div',
-        { class: 'backend-tier-grid' },
-        ...(chosen?.tiers ?? []).map((tier) => {
-          const isSelected = tier === draftTier;
-          const info = TIER_INFO[tier] ?? { zh: tier, en: tier };
-          return h(
-            'button',
-            {
-              type: 'button',
-              class: `backend-tier-item${isSelected ? ' selected' : ''}`,
-              role: 'radio',
-              'aria-checked': String(isSelected),
-              'data-tier': tier,
-              disabled: backendsBusy,
-              onclick: () => {
-                draftTier = tier;
-                backendMsg.textContent = '';
-                renderBackends(b, true);
-              },
-            },
-            h('span', { class: 'backend-pick-dot', 'aria-hidden': 'true' }),
-            h('span', { class: 'backend-tier-zh' }, info.zh),
-            h('span', { class: 'backend-tier-en' }, info.en),
-            tier === chosen.defaultTier ? h('span', { class: 'tier-item-default' }, '推荐') : null,
-          );
-        }),
-      ),
-    );
-
-    backendsSection.dataset.mode = 'picker';
-    backendsSection.replaceChildren(
-      h(
-        'div',
-        { class: 'sheet-head backend-picker-head' },
-        h('button', { type: 'button', class: 'ghost small backend-back', disabled: backendsBusy, onclick: () => closeBackendPicker() }, '← 返回后端列表'),
-        h('h2', null, row.name),
-        h('code', { class: 'backend-cmd-pill' }, row.cmd),
-        h('span', { class: 'note' }, draftText ? `已选：${draftText}` : ''),
-      ),
-      h('div', { class: 'backend-picker' }, modelListEl, tierListEl),
-      h(
-        'div',
-        { class: 'row-buttons' },
-        h(
-          'button',
-          {
-            id: 'btnSaveDefaultModel',
-            type: 'button',
-            class: 'primary',
-            disabled: backendsBusy || !draftId || isSameAsSaved,
-            onclick: () => void saveDefaultModel(draftId),
-          },
-          backendsBusy ? '正在保存…' : isSameAsSaved ? '已是当前默认' : '设为默认模型',
-        ),
-        b.defaultModelCustom
-          ? h('button', { type: 'button', class: 'ghost', disabled: backendsBusy, onclick: () => void saveDefaultModel('') }, '恢复自动默认')
-          : null,
-        h('button', { type: 'button', class: 'ghost', disabled: backendsBusy, onclick: () => closeBackendPicker() }, '取消'),
-        backendMsg,
-      ),
-      h('p', { class: 'note foot' }, '修改全局默认模型后立即生效，未单独指定模型的私聊与群聊将在下条消息自动使用所选模型与推理挡位。'),
-    );
+    buildPicker(b, activeBackend);
   } else {
+    picker?.resize.disconnect();
+    picker = null;
     const ready = BACKEND_ROWS.filter((r) => b[r.key]?.available).length;
     const defaultCaption = ready
       ? `${b.defaultModelCustom ? '当前默认' : '自动默认'}：${b.defaultModelLabel}`
@@ -574,15 +853,7 @@ function renderBackends(override?: DetectedBackends, force = false, animate = fa
     );
   }
 
-  if (animate && !reduced.matches) {
-    backendsSection.animate(
-      [
-        { opacity: 0.45, transform: 'translateY(6px)' },
-        { opacity: 1, transform: 'none' },
-      ],
-      { duration: 240, easing: SPRING_SOFT },
-    );
-  }
+  if (before) playMorph(before, transition, activeBackend ?? from);
 }
 
 async function saveDefaultModel(modelId: string): Promise<void> {
@@ -594,10 +865,11 @@ async function saveDefaultModel(modelId: string): Promise<void> {
   const r = await api<DetectedBackends & { ok?: boolean; error?: string }>('/api/backends/default-model', { model: modelId });
   backendsBusy = false;
   if (r.status === 200 && r.body?.ok) {
+    const from = activeBackend;
     activeBackend = null;
     backendMsg.className = 'msg ok';
     backendMsg.textContent = modelId ? `已将默认模型设为 ${r.body.defaultModelLabel}` : `已恢复自动默认：${r.body.defaultModelLabel}`;
-    renderBackends(r.body, true, true);
+    renderBackends(r.body, true, from ? 'saved' : 'none', from);
     void refreshOverview();
     void refreshChats();
   } else {

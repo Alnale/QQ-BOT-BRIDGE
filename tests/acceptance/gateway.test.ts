@@ -546,7 +546,7 @@ test('console: chats, switching a model, starting a CLI ahead, and the idle poli
   assert.equal(chatModel(), undefined);
 });
 
-test('any member of an allowed group can chat on Claude or Gemini, while owner-only commands and private chats stay restricted', async () => {
+test('group messages from members outside ALLOWED_USERS are ignored, while the owner still chats there', async () => {
   const STRANGER = 'STRANGER000000000000000000000002';
   const groupKey = `group:${GROUP}`;
   const groupReply = (id: string) => h.sentTo(`/v2/groups/${GROUP}`).find((c) => c.body.msg_id === id);
@@ -560,31 +560,32 @@ test('any member of an allowed group can chat on Claude or Gemini, while owner-o
   assert.equal(h.state().inbox?.['stranger-c2c'], undefined);
   assert.equal(h.sentTo(`/v2/users/${STRANGER}`).length, 0);
 
-  // Owner-only command in a group is still refused for non-admins.
+  // A group message from someone outside ALLOWED_USERS never reaches the model or the inbox.
   h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
-    id: 'stranger-g-model', group_openid: GROUP, content: '/model neon', attachments: [],
+    id: 'stranger-g-ask', group_openid: GROUP, content: '群友问Claude', attachments: [],
     author: { member_openid: STRANGER, member_nickname: '群友乙' },
   });
-  const refused = await h.waitFor(() => groupReply('stranger-g-model'), 8000, 'stranger command refusal');
-  assert.match(textOf(refused), /仅对机器人管理员开放/);
+  await sleep(600);
+  assert.equal(h.state().inbox?.['stranger-g-ask'], undefined);
+  assert.equal(groupReply('stranger-g-ask'), undefined);
 
-  // Regular question in an allowed group works on Claude (the default model here).
+  // The owner's group messages are still answered on Claude (the default model here).
   h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
-    id: 'stranger-g-claude', group_openid: GROUP, content: '群友问Claude', attachments: [],
-    author: { member_openid: STRANGER, member_nickname: '群友乙' },
+    id: 'owner-g-claude', group_openid: GROUP, content: '群主问Claude', attachments: [],
+    author: { member_openid: OWNER, member_nickname: '群主' },
   });
-  const claudeAns = await h.waitFor(() => groupReply('stranger-g-claude'), 10000, 'stranger claude reply');
-  assert.match(textOf(claudeAns), /Claude 假装回答：群友问Claude/);
+  const claudeAns = await h.waitFor(() => groupReply('owner-g-claude'), 10000, 'owner claude reply');
+  assert.match(textOf(claudeAns), /Claude 假装回答：群主问Claude/);
 
-  // And when the owner switches the group to Gemini, the stranger gets Gemini replies too.
+  // And when the owner switches the group to Gemini, the owner gets Gemini replies too.
   await consoleFetch('/api/chats/model', { chatKey: groupKey, model: 'neon' });
   h.pushEvent('GROUP_AT_MESSAGE_CREATE', {
-    id: 'stranger-g-gemini', group_openid: GROUP, content: '群友问Gemini', attachments: [],
-    author: { member_openid: STRANGER, member_nickname: '群友乙' },
+    id: 'owner-g-gemini', group_openid: GROUP, content: '群主问Gemini', attachments: [],
+    author: { member_openid: OWNER, member_nickname: '群主' },
   });
-  const geminiAns = await h.waitFor(() => groupReply('stranger-g-gemini'), 15000, 'stranger gemini reply');
-  assert.match(textOf(geminiAns), /假装的回答：群友问Gemini/);
-  assert.equal(callFor('stranger-g-gemini')[0]?.managedAgy, '1');
+  const geminiAns = await h.waitFor(() => groupReply('owner-g-gemini'), 15000, 'owner gemini reply');
+  assert.match(textOf(geminiAns), /假装的回答：群主问Gemini/);
+  assert.equal(callFor('owner-g-gemini')[0]?.managedAgy, '1');
 
   await consoleFetch('/api/chats/model', { chatKey: groupKey, model: 'default' });
 });
