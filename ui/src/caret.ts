@@ -46,7 +46,8 @@ function measure(el: HTMLInputElement | HTMLTextAreaElement, pos: number): { x: 
   // as tall as that box and the line's leading splits evenly above and below it.
   const box = mark.getClientRects()[0] ?? mark.getBoundingClientRect();
   const origin = mirror.getBoundingClientRect();
-  const h = Math.round(Math.min(lh, box.height || fontSize * 1.3));
+  const rawH = Math.max(fontSize * 1.2, Math.min(lh, box.height || fontSize * 1.3));
+  const h = Math.round(area ? Math.min(lh, box.height || fontSize * 1.3) : Math.min(Math.max(10, el.clientHeight - 6), rawH));
   const x = box.left - origin.left - mirror.clientLeft + el.clientLeft - el.scrollLeft;
   let y: number;
   if (area) y = box.top - origin.top - mirror.clientTop + box.height / 2 - h / 2 + el.clientTop - el.scrollTop;
@@ -54,13 +55,30 @@ function measure(el: HTMLInputElement | HTMLTextAreaElement, pos: number): { x: 
   return { x, y, h };
 }
 
-function place(): void {
-  frame = 0;
+// Mount the caret inside the nearest positioned scroll container (e.g. .scroll, .library-detail) so
+// the browser's scroll compositor moves and clips it in exact lockstep with the field, with zero
+// drift or catch-up lag. Dialogs remain hosts when no inner scroll container sits inside them.
+function findHost(el: HTMLElement): HTMLElement {
+  const dlg = el.closest<HTMLElement>('dialog');
+  for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+    const cs = getComputedStyle(p);
+    const scrolls = /(auto|scroll|overlay)/.test(cs.overflowY) || /(auto|scroll|overlay)/.test(cs.overflowX);
+    if (scrolls && cs.position !== 'static') return p;
+    if (p === dlg) break;
+  }
+  return dlg ?? document.body;
+}
+
+function place(forceSnap = false): void {
+  if (frame) {
+    cancelAnimationFrame(frame);
+    frame = 0;
+  }
   const el = field;
   if (!el || document.activeElement !== el || el.disabled) return hide();
   const start = el.selectionStart;
   if (start === null || start !== el.selectionEnd) return hide();
-  const host = el.closest('dialog') ?? document.body;
+  const host = findHost(el);
   if (caret.parentElement !== host) {
     host.append(caret);
     last = { x: NaN, y: NaN };
@@ -72,7 +90,7 @@ function place(): void {
   let top: number;
   // In a dialog the caret lives inside it, so it is placed in the dialog's own layout: that stays
   // right while the dialog is still tilting and scaling in, and the caret rides along with it.
-  const at = host === document.body ? null : within(el, host);
+  const at = host.tagName === 'DIALOG' ? within(el, host) : null;
   if (at) {
     left = at.x + x;
     top = at.y + y;
@@ -92,9 +110,9 @@ function place(): void {
   // Something around the field is still moving (a dialog opening, a page arriving): follow it every
   // frame, without the glide, until it settles.
   const settling = animating(el);
-  if (settling) frame = requestAnimationFrame(place);
+  if (settling) frame = requestAnimationFrame(() => place(false));
   const jump = Math.hypot(left - last.x, top - last.y);
-  const snap = Number.isNaN(jump) || jump > 240 || reduced.matches || settling || following;
+  const snap = forceSnap || Number.isNaN(jump) || jump > 240 || reduced.matches || settling || following;
   following = settling;
   caret.classList.toggle('snap', snap);
   caret.style.transform = `translate3d(${left}px, ${top}px, 0)`;
@@ -155,11 +173,30 @@ function animating(el: Element): boolean {
 function hide(): void {
   // idle/moving animations override the hidden rule's opacity; stop them so nothing keeps blinking.
   caret.classList.remove('idle', 'moving');
-  caret.classList.add('hidden');
+  caret.classList.add('hidden', 'snap');
+  caret.style.transform = '';
+  if (caret.parentElement !== document.body) {
+    caret.style.position = 'fixed';
+    document.body.append(caret);
+  }
+  last = { x: NaN, y: NaN };
 }
 
 const schedule = () => {
-  if (!frame) frame = requestAnimationFrame(place);
+  if (!frame) frame = requestAnimationFrame(() => place(false));
+};
+
+const onScroll = (e: Event) => {
+  if (!field) return;
+  // When the caret's own scroll host moves, the browser compositor scrolls the caret natively in
+  // lockstep with the field — no repositioning or transition needed.
+  if (e.target === caret.parentElement) return;
+  // Inner field scroll (textarea / horizontal input) or unpositioned ancestor scroll: snap immediately.
+  place(true);
+};
+
+const onResize = () => {
+  if (field) place(true);
 };
 
 export function initCaret(): void {
@@ -188,6 +225,6 @@ export function initCaret(): void {
   });
   document.addEventListener('selectionchange', schedule);
   for (const type of ['input', 'keydown', 'keyup', 'pointerup', 'compositionupdate']) document.addEventListener(type, schedule, true);
-  document.addEventListener('scroll', schedule, true);
-  window.addEventListener('resize', schedule);
+  document.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', onResize);
 }

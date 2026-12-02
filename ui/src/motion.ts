@@ -158,9 +158,9 @@ export function cancelClipAnimations(root: Element): void {
 
 // the glass sheets of a page, and the rows and blocks inside them
 const SHEETS =
-  '.list-pane, .split > .detail, .page-body > .table-wrap, .page-body > .empty, .actionbar, .address, #page-clients .table-wrap, #page-clients .scroll > .empty, .settings > section, .library-results, .library-detail, .library-toolbar';
+  '.list-pane, .split > .detail, .page-body > .table-wrap, .page-body > .empty, .actionbar, .address, #page-clients .table-wrap, #page-clients .scroll > .empty, .settings > section, .library-results, .library-detail, .library-toolbar, .menu-sheet, .menu-preview-shell';
 const PAGE_PARTS =
-  '.page-head .hint, tbody tr, .library-row, .facts > div, .detail-head, .library-item-head, .library-preview';
+  '.page-head .hint, tbody tr, .library-row, .facts > div, .detail-head, .library-item-head, .library-preview, .menu-scene-card, .menu-item-card';
 
 // Sheets are scanned in like a display coming up: each is revealed from its top edge down, bright
 // at first, settling to its own light; one after another, left to right.

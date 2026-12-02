@@ -110,7 +110,11 @@ export interface Session {
 
 export interface Chat {
   chatKey: string;
+  targetId?: string;
   label: string;
+  groupName?: string;
+  groupMemberNum?: number;
+  lastSenderName?: string;
   type: string;
   backend: string;
   model: string;

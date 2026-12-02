@@ -14,6 +14,7 @@
 #include "library.h"
 #include "history.h"
 #include "mcp.h"
+#include "menu_config.h"
 #include "personas.h"
 #include "rt.h"
 #include "sessions.h"
@@ -160,6 +161,13 @@ void console_personas_changed(void) {
   if (!g_subs) return;
   Jv *data = jv_obj();
   broadcast("personas", data);
+  jv_free(data);
+}
+
+void console_chats_changed(void) {
+  if (!g_subs) return;
+  Jv *data = jv_obj();
+  broadcast("chats", data);
   jv_free(data);
 }
 
@@ -362,8 +370,27 @@ static Jv *chats_view(void) {
       if (str_eq(jv_gets(s, "chatKey", NULL), chatKey) && str_eq(jv_gets(s, "backend", NULL), backend) && !str_eq(jv_gets(s, "state", NULL), "exited")) live = s;
     }
     Jv *o = jv_obj();
+    const char *colon = strchr(chatKey, ':');
+    const char *tid = jv_gets(c, "targetId", NULL);
+    if (!tid || !*tid) tid = colon ? colon + 1 : chatKey;
+    bool isGroup = str_starts(chatKey, "group:");
+    const char *gname = isGroup ? jv_gets(c, "groupName", NULL) : NULL;
+    int64_t gmembers = isGroup ? jv_geti(c, "groupMemberNum", 0) : 0;
+    if (isGroup && (!gname || !*gname || now_ms() - (int64_t)jv_getn(c, "groupInfoAt", 0) > 6LL * 60 * 60 * 1000)) {
+      group_info_refresh_async(tid);
+    }
+    const char *lastSender = jv_gets(c, "lastSender", NULL);
+    const char *lastSenderName = NULL;
+    if (lastSender && *lastSender) {
+      lastSenderName = jv_gets(jv_get(state, "memberNicks"), lastSender, NULL);
+      if (!lastSenderName || !*lastSenderName) lastSenderName = jv_gets(jv_get(c, "memberNames"), lastSender, NULL);
+    }
     jv_sets(o, "chatKey", chatKey);
+    jv_sets(o, "targetId", tid);
     jv_sets(o, "label", chat_label(chatKey));
+    if (gname && *gname) jv_sets(o, "groupName", gname);
+    if (gmembers > 0) jv_setn(o, "groupMemberNum", (double)gmembers);
+    if (lastSenderName && *lastSenderName) jv_sets(o, "lastSenderName", lastSenderName);
     if (jv_get(c, "type")) jv_set(o, "type", jv_clone(jv_get(c, "type")));
     jv_sets(o, "model", model);
     jv_sets(o, "modelLabel", effective_model_label(state, cfg, chatKey));
@@ -864,6 +891,7 @@ int console_call(const char *method, const char *p, const Jv *body, Jv **out) {
     if (!str_eq(method, "POST")) ANSWER(405, error_body("POST"));
     return personas_request(jv_gets(body, "action", ""), body, out);
   }
+  if (str_eq(p, "/api/menu")) return menu_config_request(method, body, out);
 
   // /api/sessions/<hex id>/(log|stop|restart)
   if (str_starts(p, "/api/sessions/")) {

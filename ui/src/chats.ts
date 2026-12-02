@@ -1,6 +1,7 @@
 // 聊天: who answers each chat and with which model; switch the model or start its CLI ahead of time.
 import { api, post } from './bridge.ts';
 import { app, goTo, on, refreshChats, refreshSessions } from './app.ts';
+import { EASE_IN, reduced } from './motion.ts';
 import { select as selectSession } from './sessions.ts';
 import type { Chat, Session } from './types.ts';
 import { ago, backendText, h, sessionDot, sessionStateText } from './util.ts';
@@ -44,7 +45,7 @@ const tableWrap = h(
       'colgroup',
       null,
       h('col', { style: 'width:96px' }),
-      h('col', { style: 'width:20%' }),
+      h('col', { style: 'width:25%' }),
       h('col', { style: 'width:132px' }),
       h('col', { style: 'width:186px' }),
       h('col'),
@@ -273,8 +274,14 @@ function buildModelPane(): void {
   }
 }
 
+let menuCloseAnim: Animation | null = null;
+
 function openMenu(focusFirst = false): void {
   if (modelTrigger.disabled || !models.length) return;
+  if (menuCloseAnim) {
+    menuCloseAnim.cancel();
+    menuCloseAnim = null;
+  }
   const current = parseModel(activeValue());
   hoveredPrefix = current.choice?.prefix ?? models[0].prefix;
   menuOpen = true;
@@ -282,6 +289,7 @@ function openMenu(focusFirst = false): void {
   modelTrigger.setAttribute('aria-expanded', 'true');
   syncMenuState();
   modelMenu.hidden = false;
+  modelMenu.style.pointerEvents = '';
   positionMenu();
   if (focusFirst) {
     const activeItem = modelPane.querySelector<HTMLButtonElement>(`.model-item[data-prefix="${hoveredPrefix}"]`)
@@ -293,10 +301,35 @@ function openMenu(focusFirst = false): void {
 function closeMenu(returnFocus = false): void {
   if (!menuOpen) return;
   menuOpen = false;
-  modelMenu.hidden = true;
   modelTrigger.classList.remove('open');
   modelTrigger.setAttribute('aria-expanded', 'false');
   if (returnFocus) modelTrigger.focus({ preventScroll: true });
+  if (reduced.matches) {
+    modelMenu.hidden = true;
+    return;
+  }
+  const dy = modelMenu.dataset.side === 'bottom' ? -6 : 6;
+  modelMenu.style.pointerEvents = 'none';
+  menuCloseAnim?.cancel();
+  const anim = modelMenu.animate(
+    [
+      { opacity: 1, transform: 'none' },
+      { opacity: 0, transform: `translateY(${dy}px) scale(0.97)` },
+    ],
+    { duration: 140, easing: EASE_IN, fill: 'forwards' },
+  );
+  menuCloseAnim = anim;
+  void anim.finished
+    .then(() => {
+      if (menuCloseAnim !== anim) return;
+      menuCloseAnim = null;
+      modelMenu.hidden = true;
+      modelMenu.style.pointerEvents = '';
+      anim.cancel();
+    })
+    .catch(() => {
+      if (menuCloseAnim === anim) menuCloseAnim = null;
+    });
 }
 
 function onMenuKeyDown(e: KeyboardEvent): void {
@@ -395,17 +428,50 @@ function find(key: string): Chat | undefined {
   return app.chats.find((c) => c.chatKey === key);
 }
 
+function chatDisplayParts(c: Chat): { isGroup: boolean; name: string; sub: string; tip: string } {
+  const isGroup = c.type === 'group' || c.chatKey.startsWith('group:');
+  const rawId = c.targetId || (c.chatKey.includes(':') ? c.chatKey.slice(c.chatKey.indexOf(':') + 1) : c.chatKey);
+  const shortId = rawId.slice(0, 8);
+  if (isGroup) {
+    const hasName = !!c.groupName?.trim();
+    const name = hasName ? c.groupName!.trim() : c.label.replace(/^群\s+/, '') || shortId;
+    const meta: string[] = [];
+    if (c.groupMemberNum && c.groupMemberNum > 0) meta.push(`${c.groupMemberNum} 人`);
+    if (hasName && c.lastSenderName) meta.push(`最近：${c.lastSenderName}`);
+    meta.push(shortId);
+    const tip = hasName ? `${name}（${c.chatKey}）` : `${c.label}（${c.chatKey}）`;
+    return { isGroup: true, name, sub: meta.join(' · '), tip };
+  }
+  const name = c.label.replace(/^私聊\s+/, '') || shortId;
+  return { isGroup: false, name, sub: shortId, tip: `${c.label}（${c.chatKey}）` };
+}
+
 function render(): void {
   tableWrap.style.display = app.chats.length ? '' : 'none';
   empty.style.display = app.chats.length ? 'none' : '';
   tbody.replaceChildren(
     ...app.chats.map((c) => {
       const st = c.session?.state;
+      const info = chatDisplayParts(c);
       return h(
         'tr',
         { class: `row${c.chatKey === selected ? ' selected' : ''}`, tabIndex: 0, onclick: () => pick(c.chatKey), onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && pick(c.chatKey) },
         h('td', { class: 'state' }, sessionDot(st), c.locked ? `第三方接管（${c.lockedBy ?? 'MCP'}）` : c.session ? sessionStateText(st!) : '未启动'),
-        h('td', { title: c.chatKey }, c.label),
+        h(
+          'td',
+          { class: 'chat-identity-cell', title: info.tip },
+          h(
+            'div',
+            { class: 'chat-identity' },
+            h(
+              'div',
+              { class: 'chat-identity-top' },
+              h('span', { class: `chat-kind-tag${info.isGroup ? ' group' : ''}` }, info.isGroup ? '群聊' : '私聊'),
+              h('span', { class: 'chat-identity-name' }, info.name),
+            ),
+            h('div', { class: 'chat-identity-sub' }, info.sub),
+          ),
+        ),
         h('td', null, backendText(c.backend)),
         h('td', { title: c.locked ? `临时接管，解除后恢复：${c.baseModelLabel ?? '默认模型'}` : c.modelLabel },
           c.locked ? `${c.modelLabel}（临时）` : formatModel(c.model, c.modelLabel, true)),

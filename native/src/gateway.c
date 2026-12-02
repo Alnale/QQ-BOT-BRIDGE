@@ -286,10 +286,74 @@ static void typing_async(const char *chatKey, const char *msgId) {
   rt_spawn("typing", typing_task, a);
 }
 
+// Background fetch of QQ group metadata (/v2/groups/{group_openid}/info) with per-group cooldown.
+#define GROUP_INFO_COOLDOWN_MS (10ULL * 60 * 1000)
+#define GROUP_INFO_TTL_MS (6LL * 60 * 60 * 1000)
+
+typedef struct {
+  char id[128];
+  uint64_t triedAt;
+} GroupInfoTry;
+static GroupInfoTry g_groupInfoTried[128];
+static size_t g_groupInfoTriedNext;
+
+static void group_info_task(void *p) {
+  char *groupId = p;
+  const Config *cfg = config_load();
+  if (*cfg->appId && *cfg->appSecret && !cfg->credentialsUnreadable) {
+    QErr e = {0};
+    Jv *res = qq_api(tfmt("/v2/groups/%s/info", tkeep(url_encode(groupId))), "GET", NULL, cfg, &e);
+    if (res) {
+      const char *name = ttrim(jv_gets(res, "group_name", ""));
+      int64_t members = jv_geti(res, "group_member_num", 0);
+      if (*name || members > 0) {
+        Jv *s = state_begin();
+        if (s) {
+          char *chatKey = tfmt("group:%s", groupId);
+          Jv *chat = jv_get(jv_get(s, "chats"), chatKey);
+          if (chat) {
+            bool changed = (*name && !str_eq(jv_gets(chat, "groupName", ""), name)) ||
+                           (members > 0 && jv_geti(chat, "groupMemberNum", 0) != members);
+            if (*name) jv_sets(chat, "groupName", name);
+            if (members > 0) jv_setn(chat, "groupMemberNum", (double)members);
+            jv_setn(chat, "groupInfoAt", (double)now_ms());
+            if (state_commit(s) && changed) console_chats_changed();
+          } else {
+            state_abort(s);
+          }
+        }
+      }
+      jv_free(res);
+    }
+  }
+  free(groupId);
+}
+
+void group_info_refresh_async(const char *groupId) {
+  if (!groupId || !*groupId || strlen(groupId) >= sizeof(g_groupInfoTried[0].id) || strpbrk(groupId, "/\\?#%")) return;
+  const Config *cfg = config_load();
+  if (!*cfg->appId || !*cfg->appSecret || cfg->credentialsUnreadable) return;
+  uint64_t now = mono_ms();
+  for (size_t i = 0; i < sizeof g_groupInfoTried / sizeof *g_groupInfoTried; i++) {
+    if (g_groupInfoTried[i].id[0] && str_eq(g_groupInfoTried[i].id, groupId)) {
+      if (now - g_groupInfoTried[i].triedAt < GROUP_INFO_COOLDOWN_MS) return;
+      g_groupInfoTried[i].triedAt = now;
+      rt_spawn("group-info", group_info_task, xstrdup(groupId));
+      return;
+    }
+  }
+  size_t slot = g_groupInfoTriedNext++ % (sizeof g_groupInfoTried / sizeof *g_groupInfoTried);
+  snprintf(g_groupInfoTried[slot].id, sizeof g_groupInfoTried[slot].id, "%s", groupId);
+  g_groupInfoTried[slot].triedAt = now;
+  rt_spawn("group-info", group_info_task, xstrdup(groupId));
+}
+
 // A short name for a chat, for the console.
 char *chat_label(const char *chatKey) {
   Jv *s = state_read();
   Jv *c = jv_get(jv_get(s, "chats"), chatKey);
+  bool isGroup = str_starts(chatKey, "group:");
+  const char *gname = isGroup ? jv_gets(c, "groupName", NULL) : NULL;
   const char *last = jv_gets(c, "lastSender", NULL);
   const char *who = NULL;
   if (last) {
@@ -297,7 +361,8 @@ char *chat_label(const char *chatKey) {
     if (!who || !*who) who = jv_gets(jv_get(c, "memberNames"), last, NULL);
   }
   const char *colon = strchr(chatKey, ':');
-  char *out = tfmt("%s %s", str_starts(chatKey, "group:") ? "群" : "私聊", who && *who ? who : tslice(colon ? colon + 1 : chatKey, 8));
+  const char *display = (isGroup && gname && *gname) ? gname : (who && *who ? who : tslice(colon ? colon + 1 : chatKey, 8));
+  char *out = tfmt("%s %s", isGroup ? "群" : "私聊", display);
   jv_free(s);
   return out;
 }
@@ -647,6 +712,11 @@ static void handle_incoming(void *arg) {
     jv_sets(chat, "lastPreview", tslice(*bodyText ? bodyText : nMedia ? tfmt("[%zu个附件]", nMedia) : "", 120));
     const char *union_ = jv_gets(in->raw, "union_group_openid", NULL);
     if (union_ && *union_) jv_sets(chat, "unionGroupOpenid", union_);
+    if (str_eq(type, "group")) {
+      const char *gn = jv_gets(chat, "groupName", NULL);
+      int64_t gAt = (int64_t)jv_getn(chat, "groupInfoAt", 0);
+      if (!gn || !*gn || now_ms() - gAt > GROUP_INFO_TTL_MS) group_info_refresh_async(targetId);
+    }
     jv_setn(chat, "updatedAt", (double)now_ms());
     senderLabel = ensure_member_label(s, chatKey, senderId, author.nickname);
     // Quoted message: QQ now sends its content (message_type 103); our own index knows who wrote it.
@@ -1473,6 +1543,7 @@ static void event_task(void *p) {
     } else if (groupId && eventId && *eventId) {
       welcome(tfmt("group:%s", groupId), "group", groupId, eventId,
               "喵！故障极其猫来报道啦～在群里 @我 就能聊天，发 /model 可热切模型，/nick 可自定义称呼 (∠・ω< )⌒★", "GROUP_ADD_ROBOT");
+      group_info_refresh_async(groupId);
     }
   } else if (str_eq(t, "FRIEND_ADD")) {
     const Config *cfg = config_load();

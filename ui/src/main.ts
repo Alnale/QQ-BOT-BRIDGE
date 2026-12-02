@@ -6,6 +6,7 @@ import { initChats, loadModelChoices } from './chats.ts';
 import { initClients } from './clients.ts';
 import { appendGatewayLines, initGatewayLog, loadGatewayLog } from './gwlog.ts';
 import { initLibrary } from './library.ts';
+import { initMenu } from './menu.ts';
 import { initPersonas } from './personas.ts';
 import { exitGuestMode, initLogin, isGuestMode, isLoginOpen, openLogin, signedIn, signOut, switchAccount } from './login.ts';
 import { initSessions, onDelta, onLog } from './sessions.ts';
@@ -22,7 +23,7 @@ import { initThemeMorph } from './theme-morph.ts';
 import { initIntro, isIntroOpen } from './intro.ts';
 import { checkWhatsNew } from './whatsnew.ts';
 
-const PAGES: Page[] = ['sessions', 'chats', 'clients', 'settings', 'library', 'personas'];
+const PAGES: Page[] = ['sessions', 'chats', 'clients', 'settings', 'menu', 'library', 'personas'];
 
 // ---- header ----
 
@@ -472,6 +473,9 @@ function onLiveEvent(event: string, data: unknown): void {
       if (gwLoaded) appendGatewayLines([data as GatewayLine]);
       else gwBuffer.push(data as GatewayLine);
       break;
+    case 'chats':
+      void refreshChats();
+      break;
   }
 }
 
@@ -492,6 +496,7 @@ function main(): void {
   initSettings($('page-settings'));
   initLibrary($('page-library'));
   initPersonas($('page-personas'));
+  initMenu($('page-menu'));
   initLogin();
   initOwnerPrompt();
   initHelp($('help-screen'));
@@ -514,7 +519,7 @@ function main(): void {
       void closeHelp();
       return;
     }
-    if (!isHelpOpen() && e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-6]$/.test(e.key)) {
+    if (!isHelpOpen() && e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-7]$/.test(e.key)) {
       e.preventDefault();
       showPage(PAGES[Number(e.key) - 1]);
     }

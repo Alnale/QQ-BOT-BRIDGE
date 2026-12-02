@@ -28,6 +28,7 @@ void turns_init(const Config *cfg);   // process policy from console-settings.js
 
 // From the gateway: a short name for a chat (console), and the Claude queue of a chat.
 char *chat_label(const char *chatKey);
+void group_info_refresh_async(const char *groupId);
 int *claude_queue_pending(const char *chatKey);
 
 // The bot's on/off switch (gateway.c). Stopping keeps the program (and the desktop window) running.
