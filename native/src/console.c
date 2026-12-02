@@ -543,6 +543,26 @@ static bool chat_exists(const char *chatKey) {
   return ok;
 }
 
+static Jv *set_default_model(const char *modelInput) {
+  char *raw = ttrim(modelInput ? modelInput : "");
+  bool reset = !*raw || str_eq(tlower(raw), "default") || str_eq(tlower(raw), "auto");
+  Resolved r = {0};
+  if (!reset) {
+    r = resolve_model_input(raw);
+    if (!r.found || r.error || !r.modelId) return fail(r.error ? r.error : tfmt("没认出模型 \"%s\"", raw));
+  }
+  Jv *s = state_begin();
+  if (!s) return fail(STATE_SAVE_ERROR);
+  if (reset) jv_setnull(s, "defaultModel");
+  else jv_sets(s, "defaultModel", r.modelId);
+  if (!state_commit(s)) return fail(STATE_SAVE_ERROR);
+  Jv *o = cli_detect_status_json(NULL);
+  log_line("INFO", tfmt("Console set default model to %s%s", jv_gets(o, "defaultModel", ""), reset ? " (auto)" : ""), NULL);
+  on_change();
+  jv_setb(o, "ok", true);
+  return o;
+}
+
 static Jv *set_chat_model(const char *chatKey, const char *modelInput) {
   if (!chat_exists(chatKey)) return fail(tfmt("没有这个聊天：%s", chatKey ? chatKey : "undefined"));
   Resolved r = resolve_model_input(modelInput && *modelInput ? modelInput : "default");
@@ -824,6 +844,9 @@ int console_call(const char *method, const char *p, const Jv *body, Jv **out) {
     cli_detect_rescan();
     on_change();
     ANSWER(200, cli_detect_status_json(NULL));
+  }
+  if (str_eq(method, "POST") && str_eq(p, "/api/backends/default-model")) {
+    ANSWER(200, set_default_model(jv_gets(body, "model", NULL)));
   }
   if (str_eq(p, "/api/credentials")) ANSWER(200, credentials_view(false));
   if (str_eq(method, "POST") && str_eq(p, "/api/credentials/reveal")) ANSWER(200, credentials_view(true));

@@ -18,6 +18,11 @@ const sessions = fs.existsSync(known) ? JSON.parse(fs.readFileSync(known, 'utf8'
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const log = (rec) => fs.appendFileSync(path.join(dataDir, 'fake-claude-calls.jsonl'), `${JSON.stringify({ pid: process.pid, ...rec })}\n`);
 
+const promptFile = opt('--system-prompt-file');
+if (promptFile && !fs.existsSync(promptFile)) {
+  process.stderr.write(`Error: System prompt file not found: ${promptFile}\n`);
+  process.exit(1);
+}
 const resume = opt('--resume');
 const sid = resume || opt('--session-id');
 if (resume && !sessions.includes(resume)) {

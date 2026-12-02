@@ -1,7 +1,8 @@
 // 设置: how long resident processes stay, how many at once, starting with Windows, the data folder.
 import { api, inHost, post, transferCredentials } from './bridge.ts';
-import { app, on, refreshOverview } from './app.ts';
-import type { BackendProbe, DetectedBackends } from './types.ts';
+import { app, on, refreshChats, refreshOverview } from './app.ts';
+import { isGuestMode } from './login.ts';
+import type { BackendProbe, DetectedBackends, ModelChoice } from './types.ts';
 import { confirmDialog, h } from './util.ts';
 import { reduced, SPRING_SOFT } from './motion.ts';
 import { setThemePref, themePref, THEME_PREFS, type ThemePref } from './theme.ts';
@@ -62,11 +63,37 @@ let edited = false; // the fields hold what someone typed and has not saved yet
 const idleStep = stepper(idle, '分钟');
 const maxStep = stepper(max, '个');
 
-const backendList = h('div', { class: 'backend-list' });
-const backendDefault = h('span', { class: 'note' });
+type BackendKey = 'claude' | 'deepseek' | 'agy';
+
+const TIER_INFO: Record<string, { zh: string; en: string }> = {
+  off: { zh: '关', en: 'Off' },
+  low: { zh: '低', en: 'Low' },
+  medium: { zh: '中', en: 'Medium' },
+  high: { zh: '高', en: 'High' },
+  xhigh: { zh: '超高', en: 'XHigh' },
+  max: { zh: '最高', en: 'Max' },
+};
+
+const FALLBACK_MODELS: ModelChoice[] = [
+  { id: 'gemini-4-carbon-high', prefix: 'gemini-4-carbon', family: 'Gemini', label: '4 Carbon', tiers: ['low', 'medium', 'high'], defaultTier: 'medium' },
+  { id: 'gemini-4-neon-high', prefix: 'gemini-4-neon', family: 'Gemini', label: '4 Neon', tiers: ['low', 'medium', 'high', 'xhigh'], defaultTier: 'medium' },
+  { id: 'gemini-4-hydrogen-high', prefix: 'gemini-4-hydrogen', family: 'Gemini', label: '4 Hydrogen', tiers: ['low', 'medium', 'high', 'xhigh'], defaultTier: 'medium' },
+  { id: 'claude-code-opus-high', prefix: 'claude-code-opus', family: 'Claude', label: '5.5 Opus', tiers: ['low', 'medium', 'high', 'xhigh', 'max'], defaultTier: 'medium' },
+  { id: 'claude-code-sonnet-high', prefix: 'claude-code-sonnet', family: 'Claude', label: '5.5 Sonnet', tiers: ['low', 'medium', 'high', 'xhigh', 'max'], defaultTier: 'medium' },
+  { id: 'claude-code-haiku-high', prefix: 'claude-code-haiku', family: 'Claude', label: '5.5 Haiku', tiers: ['low', 'medium', 'high', 'xhigh', 'max'], defaultTier: 'medium' },
+  { id: 'deepseek-flash-high', prefix: 'deepseek-flash', family: 'DeepSeek', label: 'V4.1 Flash', tiers: ['off', 'low', 'high', 'max'], defaultTier: 'high' },
+  { id: 'deepseek-v4-pro-high', prefix: 'deepseek-v4-pro', family: 'DeepSeek', label: 'V4 Pro', tiers: ['off', 'low', 'high', 'max'], defaultTier: 'high' },
+];
+
+const backendsSection = h('section', { id: 'settings-backends', class: 'settings-backends' });
 const backendMsg = h('span', { class: 'msg', role: 'status' });
-const btnRescanBackends = h('button', { type: 'button', onclick: () => void rescanBackends() }, '重新扫描');
 let backendsBusy = false;
+let backendsCache: DetectedBackends | undefined;
+let backendModels: ModelChoice[] = [];
+let activeBackend: BackendKey | null = null;
+let draftPrefix = '';
+let draftTier = '';
+let lastBackendsRenderKey = '';
 
 type UpdateState = { version: string; state: string; automatic: boolean; pendingVersion?: string; error?: string };
 const updateText = h('span', { class: 'msg', role: 'status' });
@@ -139,7 +166,7 @@ export function initSettings(root: HTMLElement): void {
         { class: 'settings' },
         h(
           'section',
-          null,
+          { class: 'settings-cred' },
           h('div', { class: 'sheet-head' }, h('h2', null, 'QQ 机器人接入'), credSource, h('span', { class: 'sheet-actions' }, btnSwitchAccount, btnSignOut)),
           h(
             'form',
@@ -154,7 +181,7 @@ export function initSettings(root: HTMLElement): void {
         ),
         h(
           'section',
-          null,
+          { class: 'settings-resident' },
           h('h2', null, '常驻进程'),
           h('div', { class: 'field' }, h('label', null, '空闲多少分钟后关闭常驻进程'), idleStep.el),
           h('div', { class: 'field' }, h('label', null, '最多同时常驻几个进程'), maxStep.el),
@@ -165,46 +192,31 @@ export function initSettings(root: HTMLElement): void {
             '常驻进程不调用模型就不消耗额度，占用的是本机内存：一个 Claude 进程连同它自己的 MCP 服务大约 300–400 MB。超过上限时，先关闭最久没用的空闲进程。',
           ),
         ),
+        backendsSection,
         h(
           'section',
-          { id: 'settings-backends' },
-          h('div', { class: 'sheet-head' }, h('h2', null, '本地 AI 后端'), backendDefault),
-          backendList,
-          h('div', { class: 'row-buttons' }, btnRescanBackends, backendMsg),
-          h(
-            'p',
-            { class: 'note foot' },
-            '启动时自动静默扫描本机的 Claude Code（claude）、DeepSeek Harness（dsh）与 Antigravity（agy），包括未重启系统的用户 PATH 与常见安装目录，并自动选用可用后端作为默认模型。',
-          ),
-        ),
-        h(
-          'section',
-          null,
-          h('h2', null, '启动'),
+          { class: 'settings-launch' },
+          h('h2', null, '启动与数据'),
           h('label', { class: 'check' }, autostart, '登录 Windows 时自动启动 QQ Bot（托盘运行，并启动机器人）'),
-          h('p', { class: 'note foot' }, '关闭窗口时 QQ Bot 留在托盘里继续运行。退出程序时机器人也会停止。'),
+          h('p', { class: 'note' }, '关闭窗口时 QQ Bot 留在托盘里继续运行。退出程序时机器人也会停止。'),
+          h('div', { class: 'settings-divider', 'aria-hidden': 'true' }),
+          h(
+            'div',
+            { class: 'row-buttons' },
+            h('button', { type: 'button', onclick: () => post({ kind: 'open', what: 'data' }) }, '打开数据文件夹'),
+            h('button', { type: 'button', onclick: () => post({ kind: 'open', what: 'log' }) }, '用记事本查看网关日志'),
+            h('span', { class: 'spacer' }),
+            h('button', { type: 'button', class: 'danger', onclick: () => exitApp() }, '退出 QQ Bot'),
+          ),
+          dataPath,
         ),
         h(
           'section',
-          null,
+          { class: 'settings-update' },
           h('div', { class: 'sheet-head' }, h('h2', null, '软件更新'), updateVersion),
           h('label', { class: 'check' }, updateAutomatic, '自动检查并下载 GitHub 正式版'),
           h('div', { class: 'row-buttons' }, updateCheck, updateNotes, updateText),
           h('p', { class: 'note foot' }, '下载完成后，会在正常退出 QQ Bot 时安装。下次打开即使用新版本。'),
-        ),
-        h(
-          'section',
-          null,
-          h('h2', null, '数据'),
-          h(
-            'div',
-            { class: 'row-buttons' },
-            h('button', { onclick: () => post({ kind: 'open', what: 'data' }) }, '打开数据文件夹'),
-            h('button', { onclick: () => post({ kind: 'open', what: 'log' }) }, '用记事本查看网关日志'),
-            h('span', { class: 'spacer' }),
-            h('button', { class: 'danger', onclick: () => exitApp() }, '退出 QQ Bot'),
-          ),
-          dataPath,
         ),
         h(
           'section',
@@ -230,17 +242,25 @@ export function initSettings(root: HTMLElement): void {
     clearTimeout(updatePoll);
     if (app.page === 'settings' && inHost) {
       void updateAction();
+      if (!backendModels.length) void loadBackendModels();
       if (app.host && !credentialsDirty && !credentialsBusy) void loadCredentials();
     } else {
       showSecret(false);
+      if (activeBackend) {
+        activeBackend = null;
+        lastBackendsRenderKey = '';
+        renderBackends();
+      }
     }
   });
   on('credentials', () => {
     credentialsDirty = false;
     void loadCredentials();
   });
+  on('guest', syncAccountButtons);
   on('host', () => {
     showThemePick();
+    syncAccountButtons();
     autostart.checked = !!app.host?.autostart;
     dataPath.textContent = app.host?.dataDir ? `数据文件夹：${app.host.dataDir}` : '';
     const authKey = `${app.host?.signedIn ? 1 : 0}|${app.host?.needsCredentials ? 1 : 0}|${app.host?.ownerOpenidMissing ? 1 : 0}`;
@@ -256,71 +276,355 @@ export function initSettings(root: HTMLElement): void {
     credMsg.textContent = '';
     syncCredentialForm();
   });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && app.page === 'settings' && activeBackend && !document.querySelector('dialog[open]')) {
+      e.preventDefault();
+      closeBackendPicker();
+    }
+  });
+  if (inHost) void loadBackendModels();
+  syncAccountButtons();
   showThemePick();
   fill();
   renderBackends();
 }
 
-const BACKEND_ROWS: Array<{ key: 'claude' | 'deepseek' | 'agy'; name: string; cmd: string }> = [
-  { key: 'claude', name: 'Claude Code', cmd: 'claude' },
-  { key: 'deepseek', name: 'DeepSeek Harness', cmd: 'dsh' },
-  { key: 'agy', name: 'Antigravity', cmd: 'agy' },
+function syncAccountButtons(): void {
+  const guest = isGuestMode();
+  btnSwitchAccount.textContent = guest ? '登录账号' : '切换账号';
+  btnSignOut.textContent = guest ? '返回登录页' : '退出登录';
+  btnSignOut.className = guest ? 'small' : 'small danger';
+}
+
+const BACKEND_ROWS: Array<{ key: BackendKey; name: string; cmd: string; family: string }> = [
+  { key: 'claude', name: 'Claude Code', cmd: 'claude', family: 'Claude' },
+  { key: 'deepseek', name: 'DeepSeek Harness', cmd: 'dsh', family: 'DeepSeek' },
+  { key: 'agy', name: 'Antigravity', cmd: 'agy', family: 'Gemini' },
 ];
+
+async function loadBackendModels(): Promise<void> {
+  if (!inHost) return;
+  const r = await api<ModelChoice[]>('/api/models');
+  if (r.status === 200 && Array.isArray(r.body) && r.body.length) {
+    backendModels = r.body;
+    if (activeBackend) renderBackends(undefined, true);
+  }
+}
+
+function catalogModels(): ModelChoice[] {
+  return backendModels.length ? backendModels : FALLBACK_MODELS;
+}
+
+function modelsForBackend(key: BackendKey): ModelChoice[] {
+  const fam = BACKEND_ROWS.find((r) => r.key === key)?.family;
+  return catalogModels().filter((m) => m.family === fam);
+}
+
+function parseModelChoice(modelId: string): { choice?: ModelChoice; tier?: string } {
+  if (!modelId) return {};
+  const lower = modelId.toLowerCase();
+  for (const choice of catalogModels()) {
+    if (lower === choice.prefix) return { choice, tier: choice.tiers.includes('high') ? 'high' : choice.defaultTier };
+    if (lower.startsWith(choice.prefix + '-')) {
+      const tier = lower.slice(choice.prefix.length + 1);
+      if (choice.tiers.includes(tier)) return { choice, tier };
+    }
+  }
+  return {};
+}
+
+function formatShortModel(modelId: string, fallback = ''): string {
+  const { choice, tier } = parseModelChoice(modelId);
+  if (!choice) return fallback;
+  const tz = tier ? TIER_INFO[tier]?.zh ?? tier : '';
+  return tz ? `${choice.label} · ${tz}` : choice.label;
+}
 
 function sourceText(p: BackendProbe): string {
   if (!p.available) return '未检测到';
   if (p.source === 'config') return '配置指定';
-  if (p.source === 'registry-path') return '用户 PATH 自动发现';
-  if (p.source === 'detected') return '安装目录自动发现';
+  if (p.source === 'registry-path') return '用户 PATH 发现';
+  if (p.source === 'detected') return '自动发现';
   return '已就绪';
 }
 
-function renderBackends(override?: DetectedBackends): void {
-  const b = override ?? app.overview?.backends;
+function openBackendPicker(key: BackendKey): void {
+  const b = backendsCache ?? app.overview?.backends;
+  if (!b || !b[key]?.available || backendsBusy) return;
+  const choices = modelsForBackend(key);
+  if (!choices.length) return;
+  const current = parseModelChoice(b.defaultModel);
+  const matching = current.choice && choices.some((c) => c.prefix === current.choice!.prefix) ? current : null;
+  const initialChoice = matching?.choice ?? choices[0];
+  draftPrefix = initialChoice.prefix;
+  draftTier = matching?.tier ?? (initialChoice.tiers.includes('high') ? 'high' : initialChoice.defaultTier);
+  activeBackend = key;
+  backendMsg.textContent = '';
+  backendMsg.className = 'msg';
+  renderBackends(b, true, true);
+}
+
+function closeBackendPicker(): void {
+  if (backendsBusy) return;
+  activeBackend = null;
+  backendMsg.textContent = '';
+  backendMsg.className = 'msg';
+  renderBackends(undefined, true, true);
+}
+
+function renderBackends(override?: DetectedBackends, force = false, animate = false): void {
+  if (override) backendsCache = override;
+  const b = override ?? app.overview?.backends ?? backendsCache;
   if (!b) {
-    backendDefault.textContent = '扫描中…';
-    backendList.replaceChildren();
+    backendsSection.dataset.mode = 'list';
+    backendsSection.replaceChildren(
+      h('div', { class: 'sheet-head' }, h('h2', null, '本地 AI 后端'), h('span', { class: 'note' }, '扫描中…')),
+    );
     return;
   }
-  const ready = BACKEND_ROWS.filter((r) => b[r.key]?.available).length;
-  backendDefault.textContent = ready ? `自动默认：${b.defaultModelLabel}` : '未检测到本地 CLI';
-  backendList.replaceChildren(
-    ...BACKEND_ROWS.map((row) => {
-      const p = b[row.key];
-      const ok = !!p?.available;
-      return h(
+  backendsCache = b;
+  if (activeBackend && !b[activeBackend]?.available) activeBackend = null;
+
+  const renderKey = activeBackend
+    ? `pick|${activeBackend}|${draftPrefix}|${draftTier}|${b.defaultModel}|${b.defaultModelCustom ? 1 : 0}|${backendsBusy ? 1 : 0}`
+    : `list|${b.claude.available ? b.claude.path : 0}|${b.deepseek.available ? b.deepseek.path : 0}|${b.agy.available ? b.agy.path : 0}|${b.defaultModel}|${b.defaultModelCustom ? 1 : 0}|${backendsBusy ? 1 : 0}`;
+  if (!force && renderKey === lastBackendsRenderKey) return;
+  lastBackendsRenderKey = renderKey;
+
+  if (activeBackend) {
+    const row = BACKEND_ROWS.find((r) => r.key === activeBackend)!;
+    const choices = modelsForBackend(activeBackend);
+    const chosen = choices.find((c) => c.prefix === draftPrefix) ?? choices[0];
+    if (chosen && chosen.prefix !== draftPrefix) draftPrefix = chosen.prefix;
+    if (chosen && !chosen.tiers.includes(draftTier)) draftTier = chosen.tiers.includes('high') ? 'high' : chosen.defaultTier;
+    const draftId = chosen ? `${chosen.prefix}-${draftTier}` : '';
+    const savedParsed = parseModelChoice(b.defaultModel);
+    const isSameAsSaved = draftId === b.defaultModel && !!b.defaultModelCustom;
+    const draftText = chosen ? `${chosen.family} ${chosen.label} · ${TIER_INFO[draftTier]?.zh ?? draftTier}` : '';
+
+    const modelListEl = h(
+      'div',
+      { class: 'backend-picker-pane backend-picker-models', role: 'listbox', 'aria-label': `${row.name} 模型列表` },
+      h('div', { class: 'backend-picker-label' }, '模型列表'),
+      h(
         'div',
-        { class: `backend-row${ok ? ' ok' : ''}`, 'data-backend': row.key },
-        h('span', { class: `backend-dot${ok ? ' ok' : ''}`, 'aria-hidden': 'true' }),
+        { class: 'backend-picker-list' },
+        ...choices.map((c) => {
+          const isSelected = c.prefix === draftPrefix;
+          const isSaved = savedParsed.choice?.prefix === c.prefix;
+          return h(
+            'button',
+            {
+              type: 'button',
+              class: `backend-pick-item${isSelected ? ' selected' : ''}`,
+              role: 'option',
+              'aria-selected': String(isSelected),
+              'data-prefix': c.prefix,
+              disabled: backendsBusy,
+              onclick: () => {
+                draftPrefix = c.prefix;
+                if (!c.tiers.includes(draftTier)) {
+                  draftTier = isSaved && savedParsed.tier && c.tiers.includes(savedParsed.tier) ? savedParsed.tier : c.tiers.includes('high') ? 'high' : c.defaultTier;
+                }
+                backendMsg.textContent = '';
+                renderBackends(b, true);
+              },
+            },
+            h('span', { class: 'backend-pick-dot', 'aria-hidden': 'true' }),
+            h('span', { class: 'backend-pick-name' }, `${c.family} ${c.label}`),
+            isSaved ? h('span', { class: 'backend-pick-badge' }, `当前默认 · ${TIER_INFO[savedParsed.tier ?? '']?.zh ?? savedParsed.tier ?? ''}`) : null,
+          );
+        }),
+      ),
+    );
+
+    const tierListEl = h(
+      'div',
+      { class: 'backend-picker-pane backend-picker-tiers', role: 'radiogroup', 'aria-label': '推理挡位' },
+      h('div', { class: 'backend-picker-label' }, '推理挡位', chosen ? h('span', { class: 'backend-picker-sub' }, `${chosen.family} ${chosen.label}`) : null),
+      h(
+        'div',
+        { class: 'backend-tier-grid' },
+        ...(chosen?.tiers ?? []).map((tier) => {
+          const isSelected = tier === draftTier;
+          const info = TIER_INFO[tier] ?? { zh: tier, en: tier };
+          return h(
+            'button',
+            {
+              type: 'button',
+              class: `backend-tier-item${isSelected ? ' selected' : ''}`,
+              role: 'radio',
+              'aria-checked': String(isSelected),
+              'data-tier': tier,
+              disabled: backendsBusy,
+              onclick: () => {
+                draftTier = tier;
+                backendMsg.textContent = '';
+                renderBackends(b, true);
+              },
+            },
+            h('span', { class: 'backend-pick-dot', 'aria-hidden': 'true' }),
+            h('span', { class: 'backend-tier-zh' }, info.zh),
+            h('span', { class: 'backend-tier-en' }, info.en),
+            tier === chosen.defaultTier ? h('span', { class: 'tier-item-default' }, '推荐') : null,
+          );
+        }),
+      ),
+    );
+
+    backendsSection.dataset.mode = 'picker';
+    backendsSection.replaceChildren(
+      h(
+        'div',
+        { class: 'sheet-head backend-picker-head' },
+        h('button', { type: 'button', class: 'ghost small backend-back', disabled: backendsBusy, onclick: () => closeBackendPicker() }, '← 返回后端列表'),
+        h('h2', null, row.name),
+        h('code', { class: 'backend-cmd-pill' }, row.cmd),
+        h('span', { class: 'note' }, draftText ? `已选：${draftText}` : ''),
+      ),
+      h('div', { class: 'backend-picker' }, modelListEl, tierListEl),
+      h(
+        'div',
+        { class: 'row-buttons' },
         h(
-          'div',
-          { class: 'backend-meta' },
-          h('div', { class: 'backend-title' }, h('strong', null, row.name), h('code', null, row.cmd), h('span', { class: 'backend-state' }, sourceText(p))),
-          h('div', { class: 'backend-path selectable', title: p?.path || '' }, ok ? p.path : '未在 PATH 或常见安装位置找到'),
+          'button',
+          {
+            id: 'btnSaveDefaultModel',
+            type: 'button',
+            class: 'primary',
+            disabled: backendsBusy || !draftId || isSameAsSaved,
+            onclick: () => void saveDefaultModel(draftId),
+          },
+          backendsBusy ? '正在保存…' : isSameAsSaved ? '已是当前默认' : '设为默认模型',
         ),
-      );
-    }),
-  );
+        b.defaultModelCustom
+          ? h('button', { type: 'button', class: 'ghost', disabled: backendsBusy, onclick: () => void saveDefaultModel('') }, '恢复自动默认')
+          : null,
+        h('button', { type: 'button', class: 'ghost', disabled: backendsBusy, onclick: () => closeBackendPicker() }, '取消'),
+        backendMsg,
+      ),
+      h('p', { class: 'note foot' }, '修改全局默认模型后立即生效，未单独指定模型的私聊与群聊将在下条消息自动使用所选模型与推理挡位。'),
+    );
+  } else {
+    const ready = BACKEND_ROWS.filter((r) => b[r.key]?.available).length;
+    const defaultCaption = ready
+      ? `${b.defaultModelCustom ? '当前默认' : '自动默认'}：${b.defaultModelLabel}`
+      : '未检测到本地 CLI';
+
+    backendsSection.dataset.mode = 'list';
+    backendsSection.replaceChildren(
+      h('div', { class: 'sheet-head' }, h('h2', null, '本地 AI 后端'), h('span', { class: 'note' }, defaultCaption)),
+      h(
+        'div',
+        { class: 'backend-list' },
+        ...BACKEND_ROWS.map((row) => {
+          const p = b[row.key];
+          const ok = !!p?.available;
+          const isCurrent = ok && (b.defaultModelBackend === row.key || parseModelChoice(b.defaultModel).choice?.family === row.family);
+          const content = [
+            h(
+              'div',
+              { class: 'backend-top' },
+              h('span', { class: `backend-dot${ok ? ' ok' : ''}`, 'aria-hidden': 'true' }),
+              h('strong', null, row.name),
+              h('code', null, row.cmd),
+              h('span', { class: 'backend-state' }, sourceText(p)),
+            ),
+            h('div', { class: 'backend-path selectable', title: p?.path || '' }, ok ? p.path : '未在 PATH 或常见安装位置找到'),
+            ok
+              ? h(
+                  'div',
+                  { class: 'backend-foot' },
+                  isCurrent
+                    ? h('span', { class: 'backend-current-pill' }, `${b.defaultModelCustom ? '手动默认' : '自动默认'} · ${formatShortModel(b.defaultModel, b.defaultModelLabel)}`)
+                    : h('span', { class: 'backend-idle-hint' }, '可用作默认后端'),
+                  h('span', { class: 'backend-chevron', 'aria-hidden': 'true' }, '选择模型 ›'),
+                )
+              : null,
+          ];
+          return ok
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  class: `backend-row ok${isCurrent ? ' current' : ''}`,
+                  'data-backend': row.key,
+                  title: `点击配置 ${row.name} 的默认模型与推理挡位`,
+                  onclick: () => openBackendPicker(row.key),
+                },
+                ...content,
+              )
+            : h('div', { class: 'backend-row', 'data-backend': row.key }, ...content);
+        }),
+      ),
+      h(
+        'div',
+        { class: 'row-buttons' },
+        h('button', { type: 'button', disabled: backendsBusy, onclick: () => void rescanBackends() }, '重新扫描'),
+        b.defaultModelCustom
+          ? h('button', { type: 'button', class: 'ghost', disabled: backendsBusy, onclick: () => void saveDefaultModel('') }, '恢复自动默认')
+          : null,
+        backendMsg,
+      ),
+      h(
+        'p',
+        { class: 'note foot' },
+        '启动时自动静默扫描本机的 Claude Code（claude）、DeepSeek Harness（dsh）与 Antigravity（agy）。点击已就绪的后端卡片即可选择默认模型与推理挡位。',
+      ),
+    );
+  }
+
+  if (animate && !reduced.matches) {
+    backendsSection.animate(
+      [
+        { opacity: 0.45, transform: 'translateY(6px)' },
+        { opacity: 1, transform: 'none' },
+      ],
+      { duration: 240, easing: SPRING_SOFT },
+    );
+  }
+}
+
+async function saveDefaultModel(modelId: string): Promise<void> {
+  if (backendsBusy) return;
+  backendsBusy = true;
+  backendMsg.className = 'msg';
+  backendMsg.textContent = modelId ? '正在保存默认模型…' : '正在恢复自动默认…';
+  renderBackends(undefined, true);
+  const r = await api<DetectedBackends & { ok?: boolean; error?: string }>('/api/backends/default-model', { model: modelId });
+  backendsBusy = false;
+  if (r.status === 200 && r.body?.ok) {
+    activeBackend = null;
+    backendMsg.className = 'msg ok';
+    backendMsg.textContent = modelId ? `已将默认模型设为 ${r.body.defaultModelLabel}` : `已恢复自动默认：${r.body.defaultModelLabel}`;
+    renderBackends(r.body, true, true);
+    void refreshOverview();
+    void refreshChats();
+  } else {
+    backendMsg.className = 'msg bad';
+    backendMsg.textContent = r.body?.error || '保存默认模型失败，请重试。';
+    renderBackends(undefined, true);
+  }
 }
 
 async function rescanBackends(): Promise<void> {
   if (backendsBusy) return;
   backendsBusy = true;
-  btnRescanBackends.disabled = true;
   backendMsg.className = 'msg';
   backendMsg.textContent = '正在静默扫描本机 CLI…';
+  renderBackends(undefined, true);
   const r = await api<DetectedBackends>('/api/backends/rescan', {});
   backendsBusy = false;
-  btnRescanBackends.disabled = false;
   if (r.status === 200 && r.body) {
-    renderBackends(r.body);
     const names = BACKEND_ROWS.filter((row) => r.body![row.key]?.available).map((row) => row.cmd);
     backendMsg.className = names.length ? 'msg ok' : 'msg';
     backendMsg.textContent = names.length ? `已检测到：${names.join(' / ')}` : '暂未检测到 claude / dsh / agy。';
+    renderBackends(r.body, true);
     void refreshOverview();
   } else {
     backendMsg.className = 'msg bad';
     backendMsg.textContent = '扫描失败，请重试。';
+    renderBackends(undefined, true);
   }
 }
 

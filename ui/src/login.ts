@@ -57,6 +57,11 @@ const cbRemember = h('input', { type: 'checkbox', checked: true });
 const cbAuto = h('input', { type: 'checkbox' });
 const btnLogin = h('button', { class: 'primary', type: 'submit' }, '登录');
 const btnImport = h('button', { type: 'button', title: '用设置里导出的加密凭证备份登录', onclick: () => openImport() }, '导入凭证');
+const btnGuest = h(
+  'button',
+  { id: 'btnGuestLogin', type: 'button', title: '无需配置 QQ 凭证，先进入界面预览各项功能', onclick: () => enterAsGuest() },
+  '游客登录',
+);
 
 // 导入凭证: an encrypted backup (导出凭证 in 设置) signs in as a typed-in account would
 const importPassword = h('input', { type: 'password', id: 'login-import-password', maxlength: 128, required: true, autocomplete: 'off' });
@@ -112,7 +117,8 @@ const form = h(
   h('div', { class: 'login-field' }, h('label', { for: inSecret.id }, 'AppSecret'), inSecret),
   h('div', { class: 'login-field' }, h('label', { for: inOwner.id }, '主人 OpenID'), inOwner),
   h('div', { class: 'login-checks' }, h('label', { class: 'check' }, cbRemember, '记住密码'), h('label', { class: 'check' }, cbAuto, '自动登录')),
-  h('div', { class: 'login-buttons' }, msg, btnImport, btnLogin),
+  msg,
+  h('div', { class: 'login-buttons' }, btnGuest, h('span', { class: 'spacer' }), btnImport, btnLogin),
 );
 const saved = h(
   'section',
@@ -132,6 +138,7 @@ let accounts: Account[] = [];
 let selected: Account | null = null;
 let busy = false;
 let opened = false;
+let guest = false;
 let mode: 'start' | 'switch' = 'start';
 let onEnter: (() => void) | null = null;
 let autoTimer = 0;
@@ -157,6 +164,16 @@ function clearLoginAnims(): void {
 
 export function isLoginOpen(): boolean {
   return opened;
+}
+
+export function isGuestMode(): boolean {
+  return guest && !signedIn();
+}
+
+export function exitGuestMode(): void {
+  if (!guest) return;
+  guest = false;
+  emit('guest');
 }
 
 // Signed in, as the host last said (its page tag at load, then every host state).
@@ -323,6 +340,7 @@ export function openLogin(how: 'start' | 'switch', then: (() => void) | null = n
   setBusy(false);
   say('');
   inSecret.value = '';
+  btnGuest.hidden = how === 'switch' && signedIn();
   corner.replaceChildren(...(how === 'switch' ? [btnBack] : []));
   setTitle(how === 'switch' ? '切换账号' : '登录 QQ 机器人');
   document.getElementById('app')?.classList.add('login-open');
@@ -448,7 +466,7 @@ function say(text: string, tone: '' | 'ok' | 'error' = ''): void {
 
 function setBusy(on: boolean): void {
   busy = on;
-  for (const el of [inId, inSecret, inOwner, cbRemember, btnLogin, btnImport, btnBack]) el.disabled = on;
+  for (const el of [inId, inSecret, inOwner, cbRemember, btnLogin, btnImport, btnGuest, btnBack]) el.disabled = on;
   for (const b of listEl.querySelectorAll('button')) b.disabled = on;
   btnLogin.textContent = on ? '正在登录…' : '登录';
   secretHint();
@@ -513,10 +531,23 @@ async function cancelAuto(): Promise<void> {
 }
 
 function signedInWith(d: Accounts): void {
+  if (guest) {
+    guest = false;
+    emit('guest');
+  }
   render(d);
   emit('credentials');
   say(d.connectError ? `已登录，但机器人没能启动：${d.connectError}` : '登录成功', d.connectError ? 'error' : 'ok');
   // the app is there already when the screen was opened from it: it arrives again all the same
+  if (!onEnter) onEnter = enterAgain;
+  enterApp();
+}
+
+function enterAsGuest(): void {
+  if (busy || melt) return;
+  clearTimeout(autoTimer);
+  guest = true;
+  emit('guest');
   if (!onEnter) onEnter = enterAgain;
   enterApp();
 }
@@ -635,6 +666,13 @@ export function switchAccount(arriveAgain: () => void): void {
 
 // 退出登录: the bot stops and the login screen comes back.
 export async function signOut(arriveAgain: () => void): Promise<boolean> {
+  if (isGuestMode()) {
+    guest = false;
+    emit('guest');
+    enterAgain = arriveAgain;
+    openLogin('start', arriveAgain);
+    return true;
+  }
   if (!(await confirmDialog('退出登录后机器人会停止，常驻的 CLI 进程也会关闭。确定退出吗？', '退出登录'))) return false;
   const r = await api<{ ok?: boolean; error?: string }>('/api/accounts/logout', {});
   if (!r.body?.ok) return false;

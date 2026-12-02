@@ -245,6 +245,7 @@ static int save_credentials(const Jv *body, Jv **out) {
   g_busy = running ? "restart" : "start";
   int status = console_save_credentials(body, out);
   if (status == 200 && !g_exiting) {
+    g_signedIn = true;
     const Config *saved = config_load();
     accounts_sync_owner(saved->appId, saved->ownerOpenid);
     char *why = NULL;

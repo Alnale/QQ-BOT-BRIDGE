@@ -57,7 +57,20 @@ export interface DetectedBackends {
   agy: BackendProbe;
   defaultModel: string;
   defaultModelLabel: string;
+  defaultModelBackend?: string;
+  defaultModelCustom?: boolean;
+  autoDefaultModel?: string;
+  autoDefaultModelLabel?: string;
   scannedAt: number;
+}
+
+export interface ModelChoice {
+  id: string;
+  prefix: string;
+  family: string;
+  label: string;
+  tiers: string[];
+  defaultTier: string;
 }
 
 export interface Overview {

@@ -142,6 +142,27 @@ test('a dsh-only installation defaults to DeepSeek without needing .env AGY_MODE
   const rescanned = await (await fetch(`http://127.0.0.1:${h.mcpPort}/api/backends/rescan`, { method: 'POST', headers, body: '{}' })).json();
   assert.equal(rescanned.deepseek?.available, true);
   assert.ok(rescanned.scannedAt >= ov.backends.scannedAt);
+
+  // Global default model can be overridden and restored to automatic detection.
+  const updated = await (await fetch(`http://127.0.0.1:${h.mcpPort}/api/backends/default-model`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ model: 'deepseek-v4-pro-max' }),
+  })).json();
+  assert.equal(updated.ok, true);
+  assert.equal(updated.defaultModel, 'deepseek-v4-pro-max');
+  assert.equal(updated.defaultModelCustom, true);
+  assert.equal(h.state().defaultModel, 'deepseek-v4-pro-max');
+
+  const restored = await (await fetch(`http://127.0.0.1:${h.mcpPort}/api/backends/default-model`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ model: '' }),
+  })).json();
+  assert.equal(restored.ok, true);
+  assert.equal(restored.defaultModel, 'deepseek-flash-high');
+  assert.equal(restored.defaultModelCustom, false);
+  assert.equal(h.state().defaultModel, null);
 });
 
 

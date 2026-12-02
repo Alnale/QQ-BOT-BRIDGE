@@ -4,6 +4,7 @@
 #include "sessions.h"
 #include "fsx.h"
 #include "mcp.h"
+#include "personas.h"
 #include "rt.h"
 #include <math.h>
 #include <stdio.h>
@@ -136,10 +137,9 @@ static char *claude_bin(const Config *cfg) {
   return cli_detect_resolve("claude", cfg);
 }
 
-// The persona file: next to the exe, or where the Node version kept it.
+// The persona file, delegated to personas.c so unbound Claude runs with its default prompt.
 static char *system_prompt_file(void) {
-  char *mine = tkeep(path_join(PROJECT_DIR, "claude-system-prompt.md"));
-  return file_exists(mine) ? mine : tkeep(path_join(PROJECT_DIR, "app\\claude-system-prompt.md"));
+  return persona_claude_prompt_file();
 }
 
 static char *claude_encode(const char *text) {
@@ -1215,8 +1215,10 @@ static bool claude_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char
                         "--model", info.apiModel, "--effort", info.effort, s->resume ? "--resume" : "--session-id", s->convId ? s->convId : "",
                         "--dangerously-skip-permissions",
                         "--disallowedTools", "mcp__blender__generate_image", // drawing is Gemini's alone
-                        "--add-dir", MEDIA_DIR, "--system-prompt-file", system_prompt_file()};
+                        "--add-dir", MEDIA_DIR};
   for (size_t i = 0; i < sizeof args / sizeof *args; i++) add_arg(sp, args[i]);
+  char *promptFile = system_prompt_file();
+  if (promptFile) add_arg(sp, "--system-prompt-file"), add_arg(sp, promptFile);
   return true;
 }
 

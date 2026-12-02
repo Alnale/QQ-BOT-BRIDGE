@@ -917,6 +917,97 @@ test('signing in without owner OpenID provisionally allows first private chat, p
   }
 });
 
+test('guest login previews features, Settings merges data into launch card, and clicking a ready backend picks default model and tier', { skip, timeout: 90_000 }, async () => {
+  const h = new Harness(EXE);
+  const folder = path.join(h.tmp, 'guest-backend');
+  const exe = path.join(folder, 'QQBot.exe');
+  fs.mkdirSync(folder);
+  fs.copyFileSync(EXE, exe);
+  fs.mkdirSync(path.join(folder, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(folder, 'data', 'ui.json'), JSON.stringify({ theme: 'dark', introDone: true }));
+  await h.start({ DSH_PROVIDER: 'deepseek-account' });
+  const headless = (h as any).gateway as ChildProcess;
+  const headlessExit = new Promise((r) => headless.once('exit', r));
+  headless.kill();
+  await headlessExit;
+  let child: ChildProcess | undefined;
+  let page: Page | undefined;
+  try {
+    const port = await freePort();
+    child = spawn(exe, [], {
+      cwd: folder,
+      stdio: 'ignore',
+      env: {
+        ...h.env,
+        QQ_APP_ID: '',
+        QQ_APP_SECRET: '',
+        QQ_OWNER_OPENID: '',
+        ALLOWED_USERS: '',
+        CLAUDE_BIN: '',
+        AGY_BIN: '',
+        AGY_MODEL: '',
+        DSH_PROVIDER: 'deepseek-account',
+        QQ_BOT_DATA_DIR: '',
+        QQ_BOT_ENV_PATH: '',
+        WEBVIEW2_USER_DATA_FOLDER: path.join(folder, 'data', 'webview'),
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+        QQBOT_DEVTOOLS: '1',
+      },
+    });
+    page = new Page();
+    await page.connect(port, undefined, false);
+    await page.untilTrue('!!document.getElementById("btnGuestLogin")', 'guest login button shown');
+
+    // Enter app as guest without credentials.
+    await page.click('#btnGuestLogin');
+    await page.untilTrue('!document.getElementById("login")', 'login closed for guest');
+    await page.until('header', (s) => s.includes('游客预览') && s.includes('游客模式'), 'guest header shown');
+    await page.until('#ownerBanner', (s) => s.includes('当前为游客模式'), 'guest banner shown');
+    assert.equal(await page.js("document.getElementById('btnStart').disabled"), true);
+
+    // Can browse pages freely; Settings merges Data into Launch card (6 cards total, no separate Data card).
+    await page.click('[data-page=personas]');
+    assert.equal(await page.js("document.getElementById('app').dataset.page"), 'personas');
+    await page.click('[data-page=settings]');
+    const headings = await page.js<string[]>("[...document.querySelectorAll('#page-settings .settings > section > h2, #page-settings .settings > section > .sheet-head > h2')].map(e => e.textContent)");
+    assert.deepEqual(headings, ['QQ 机器人接入', '常驻进程', '本地 AI 后端', '启动与数据', '软件更新', '外观']);
+    assert.equal(await page.js("document.querySelectorAll('#page-settings .settings-launch button').length >= 3"), true);
+
+    // Click ready DeepSeek backend -> card transforms into Model List + Reasoning Tiers picker.
+    await page.untilTrue("!!document.querySelector('#settings-backends button.backend-row.ok[data-backend=\"deepseek\"]')", 'ready deepseek card');
+    await page.click('#settings-backends button.backend-row.ok[data-backend="deepseek"]');
+    await page.untilTrue("document.getElementById('settings-backends').dataset.mode === 'picker'", 'backend card switched to picker mode');
+    await page.click('#settings-backends .backend-pick-item[data-prefix="deepseek-v4-pro"]');
+    await page.click('#settings-backends .backend-tier-item[data-tier="max"]');
+    await page.click('#btnSaveDefaultModel');
+    await page.untilTrue("document.getElementById('settings-backends').dataset.mode === 'list'", 'returned to backend list after save');
+    await page.until('#settings-backends', (s) => s.includes('DeepSeek V4 Pro') && s.includes('手动默认'), 'saved default model displayed');
+    const savedState = JSON.parse(fs.readFileSync(path.join(folder, 'data', 'state.json'), 'utf8'));
+    assert.equal(savedState.defaultModel, 'deepseek-v4-pro-max');
+
+    // Restore automatic default model.
+    await page.clickText('#settings-backends button', '恢复自动默认');
+    await page.until('#settings-backends', (s) => s.includes('自动默认') && s.includes('DeepSeek V4.1 Flash'), 'restored auto default');
+    const resetState = JSON.parse(fs.readFileSync(path.join(folder, 'data', 'state.json'), 'utf8'));
+    assert.equal(resetState.defaultModel, null);
+
+    // Returning to login page from guest mode works cleanly without confirm dialog.
+    await page.clickText('#page-settings button', '返回登录页');
+    await page.untilTrue('!!document.getElementById("login")', 'returned to login page from guest mode');
+    await page.click('#btnGuestLogin');
+    await page.untilTrue('!document.getElementById("login")', 're-entered guest mode');
+    await page.click('[data-page=settings]');
+    const closed = new Promise((r) => child!.once('exit', r));
+    await page.clickText('#page-settings button', '退出 QQ Bot');
+    await page.click('#confirmOk');
+    assert.equal(await Promise.race([closed, sleep(10000).then(() => 'still running')]), 0);
+  } finally {
+    page?.close();
+    if (child?.exitCode === null) child.kill();
+    h.stop();
+  }
+});
+
 // A tiny VP8 WebM with three frames. It keeps the test independent of system video encoders.
 const contextVideo = 'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAIwEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggIa7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDBXQYxMYXZmNjEuNy4xMDBEiYhAgsAAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIACEaiejHZLmcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QL68IA4JCwgTC6gSCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAwc3PWY8CLY8WIACEaiejHZLlnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjYwMDAwMDAwMAAfQ7Z18ueBAKO/gQAAgPACAJ0BKjAAIAAARwiFhYiFhIgCAgJ1qgP4AgeRq50KAP72E1//b4f7fD/b4f/t8P/774e98Pe+H+Sgo5WBAMgAsQEAARAQABgAGFgv9AAIgACjlYEBkACxAQABEBAAGAAYWC/0AAiAABxTu2uRu4+zgQC3iveBAfGCAaPwgQM=';
 

@@ -7,7 +7,7 @@ import { initClients } from './clients.ts';
 import { appendGatewayLines, initGatewayLog, loadGatewayLog } from './gwlog.ts';
 import { initLibrary } from './library.ts';
 import { initPersonas } from './personas.ts';
-import { initLogin, isLoginOpen, openLogin, signedIn, signOut, switchAccount } from './login.ts';
+import { exitGuestMode, initLogin, isGuestMode, isLoginOpen, openLogin, signedIn, signOut, switchAccount } from './login.ts';
 import { initSessions, onDelta, onLog } from './sessions.ts';
 import { initSettings, setAccountActions } from './settings.ts';
 import { closeHelp, initHelp, isHelpOpen, openHelp } from './help.ts';
@@ -34,8 +34,10 @@ function renderHeader(): void {
   detail.classList.remove('error');
   detail.textContent = '';
   if (!s) return;
+  const guest = isGuestMode();
   $('app').dataset.state = s.state;
-  setMark(s.state, s.botName || 'QQ Bot');
+  setMark(s.state, guest ? '游客模式' : s.botName || 'QQ Bot');
+  $('botName').title = guest ? '点击登录 QQ 机器人账号' : '切换账号';
   const states: Record<string, [string, string]> = {
     online: ['green', '已连接 QQ'],
     listening: ['amber', 'Webhook 已监听，等待 QQ 事件'],
@@ -45,21 +47,23 @@ function renderHeader(): void {
     busy: ['blue pulse', s.busy === 'stop' ? '正在停止' : s.busy === 'restart' ? '正在重启' : '正在启动'],
   };
   const [cls, label] = states[s.state] ?? ['', s.state];
-  dot.className = `dot ${cls}`;
-  text.textContent = s.needsCredentials && s.state === 'stopped' ? '待配置 QQ 凭证' : label;
+  dot.className = `dot ${guest && s.state === 'stopped' ? 'blue' : cls}`;
+  text.textContent = guest && s.state === 'stopped' ? '游客预览（未登录）' : s.needsCredentials && s.state === 'stopped' ? '待配置 QQ 凭证' : label;
   if (s.state === 'online') detail.textContent = `网关 ${s.version}`;
+  else if (guest && s.state === 'stopped') detail.textContent = '可浏览全部功能，登录后启动机器人';
   else if (s.state === 'error' && s.lastError) (detail.textContent = s.lastError), detail.classList.add('error');
   else if (s.state === 'stopped' && s.startError) (detail.textContent = s.startError), detail.classList.add('error');
   detail.title = detail.textContent;
   const running = s.state !== 'stopped';
   const busy = s.state === 'busy';
-  $<HTMLButtonElement>('btnStart').disabled = running || busy || !!s.needsCredentials;
+  $<HTMLButtonElement>('btnStart').disabled = running || busy || !!s.needsCredentials || guest;
   $<HTMLButtonElement>('btnRestart').disabled = !running || busy;
   $<HTMLButtonElement>('btnStop').disabled = !running || busy;
   renderOwnerBanner();
 }
 
 let dismissedMissingHint = false;
+let dismissedGuestHint = false;
 let ownerActionBusy = false;
 let lastOwnerBannerKey = '';
 let promptedOwnerId = '';
@@ -136,18 +140,23 @@ function initOwnerPrompt(): void {
 function renderOwnerBanner(): void {
   const banner = $('ownerBanner');
   const s = app.host;
+  const guest = isGuestMode();
+  if (!guest) dismissedGuestHint = false;
   if (!s || !s.ownerOpenidMissing) dismissedMissingHint = false;
   syncOwnerPrompt();
-  const pending = s?.state === 'online' ? s.pendingOwner ?? null : null;
-  const blocked = !pending && s?.state === 'online' ? s.blockedSender ?? null : null;
-  const showMissing = !pending && !blocked && s?.state === 'online' && !!s.ownerOpenidMissing && !dismissedMissingHint;
-  const key = pending
-    ? `pending|${pending.openid}|${pending.at}|${ownerActionBusy ? 1 : 0}`
-    : blocked
-      ? `blocked|${blocked.openid}|${blocked.at}|${blocked.ownerMissing ? 1 : 0}|${ownerActionBusy ? 1 : 0}`
-      : showMissing
-        ? 'missing'
-        : 'none';
+  const showGuest = guest && !dismissedGuestHint;
+  const pending = !guest && s?.state === 'online' ? s.pendingOwner ?? null : null;
+  const blocked = !guest && !pending && s?.state === 'online' ? s.blockedSender ?? null : null;
+  const showMissing = !guest && !pending && !blocked && s?.state === 'online' && !!s.ownerOpenidMissing && !dismissedMissingHint;
+  const key = showGuest
+    ? 'guest'
+    : pending
+      ? `pending|${pending.openid}|${pending.at}|${ownerActionBusy ? 1 : 0}`
+      : blocked
+        ? `blocked|${blocked.openid}|${blocked.at}|${blocked.ownerMissing ? 1 : 0}|${ownerActionBusy ? 1 : 0}`
+        : showMissing
+          ? 'missing'
+          : 'none';
   if (key === lastOwnerBannerKey) return;
   lastOwnerBannerKey = key;
   if (key === 'none') {
@@ -156,7 +165,35 @@ function renderOwnerBanner(): void {
     return;
   }
   banner.hidden = false;
-  if (pending) {
+  if (showGuest) {
+    banner.className = 'owner-banner info';
+    banner.replaceChildren(
+      h('span', { class: 'owner-banner-dot', 'aria-hidden': 'true' }),
+      h(
+        'div',
+        { class: 'owner-banner-text' },
+        h('strong', null, '当前为游客模式：可自由浏览全部功能、切换外观和配置本地 AI 后端'),
+        h('span', null, '如需启动机器人或收发 QQ 消息，请登录 QQ 机器人账号。'),
+      ),
+      h(
+        'div',
+        { class: 'owner-banner-actions' },
+        h('button', { type: 'button', class: 'primary small', onclick: () => switchAccount(arrive) }, '登录账号'),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'ghost small',
+            onclick: () => {
+              dismissedGuestHint = true;
+              renderOwnerBanner();
+            },
+          },
+          '收起',
+        ),
+      ),
+    );
+  } else if (pending) {
     const preview = pending.preview ? `（消息：${pending.preview}）` : '';
     banner.className = 'owner-banner info';
     banner.replaceChildren(
@@ -496,6 +533,7 @@ function main(): void {
 
   on('host', () => syncThemePref(app.host?.theme));
   on('host', renderHeader);
+  on('guest', renderHeader);
   on('host', renderStatus);
   for (const t of ['sessions', 'overview', 'chats'] as const) {
     on(t, renderBadges);
@@ -504,8 +542,9 @@ function main(): void {
   onHost((s) => {
     const first = !app.host;
     app.host = s;
-    emit('host');
     document.documentElement.dataset.signedIn = s.signedIn ? '1' : '';
+    if (s.signedIn) exitGuestMode();
+    emit('host');
     // the update notes wait for the app itself, past the intro and the login screen
     if (!isLoginOpen()) checkWhatsNew(s, isIntroOpen());
     if (first && s.needsCredentials && app.page !== 'settings') showPage('settings');

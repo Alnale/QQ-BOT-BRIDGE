@@ -576,13 +576,21 @@ static Jv *probe_json(const char *explicitBin, const Probe *detected) {
 Jv *cli_detect_status_json(const Config *cfg) {
   ensure_scanned();
   const Config *c = cfg ? cfg : config_load();
+  Jv *st = state_read();
+  const char *custom = jv_gets(st, "defaultModel", "");
+  const char *autoDef = cli_detect_default_model(c);
+  char *eff = effective_model(st, c, NULL);
   Jv *o = jv_obj();
   jv_set(o, "claude", probe_json(c->claudeBin, &g_cache.claude));
   jv_set(o, "deepseek", probe_json(c->dshBin, &g_cache.deepseek));
   jv_set(o, "agy", probe_json(c->agyBin, &g_cache.agy));
-  const char *def = cli_detect_default_model(c);
-  jv_sets(o, "defaultModel", def);
-  jv_sets(o, "defaultModelLabel", format_model_label(def));
+  jv_sets(o, "defaultModel", eff);
+  jv_sets(o, "defaultModelLabel", format_model_label(eff));
+  jv_sets(o, "defaultModelBackend", backend_of(eff));
+  jv_setb(o, "defaultModelCustom", *custom != 0);
+  jv_sets(o, "autoDefaultModel", autoDef);
+  jv_sets(o, "autoDefaultModelLabel", format_model_label(autoDef));
   jv_setn(o, "scannedAt", (double)g_cache.scannedAt);
+  jv_free(st);
   return o;
 }
