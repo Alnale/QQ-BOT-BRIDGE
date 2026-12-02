@@ -1172,6 +1172,63 @@ static CliResult session_run(Session *s, const CliRunOpts *o) {
 
 // ---- adapter spawn specs (need Session) ----
 
+// Gemini (agy) reaches the QQ tools the way every other client does: a "qq-bot" MCP server in agy's
+// global mcp_config.json running this exe's mcp-stdio. agy reads the file when a session starts, so
+// it is (re)written before a managed agy session spawns and kept in sync if the exe moves.
+static void ensure_agy_mcp_server(const char *agyBin) {
+  char *lower = tlower(agyBin);
+  if (str_ends(lower, ".js") || str_ends(lower, ".mjs")) return; // script stand-ins (the tests') are not agy
+  wchar_t home[MAX_PATH];
+  DWORD hn = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+  if (!hn || hn >= MAX_PATH) return;
+  wchar_t configDir[MAX_PATH * 2];
+  _snwprintf(configDir, MAX_PATH * 2, L"%ls\\.gemini\\config", home);
+  configDir[MAX_PATH * 2 - 1] = 0;
+  char *dir = w_to_u8(configDir);
+  bool haveDir = dir_exists(dir);
+  if (!haveDir) {
+    free(dir);
+    return; // agy has never run for this user
+  }
+  char *path = tkeep(path_join(dir, "mcp_config.json"));
+  free(dir);
+  Jv *root = json_read_file(path);
+  if (!root) {
+    if (file_exists(path)) {
+      log_line("WARN", tfmt("agy MCP config is not valid JSON; leaving it alone: %s", path), NULL);
+      return;
+    }
+    root = jv_obj();
+  }
+  Jv *servers = jv_get(root, "mcpServers");
+  if (servers && !jv_is(servers, JV_OBJ)) {
+    log_line("WARN", tfmt("agy MCP config has no mcpServers object; leaving it alone: %s", path), NULL);
+    jv_free(root);
+    return;
+  }
+  if (!servers) servers = jv_child(root, "mcpServers");
+  wchar_t exeW[MAX_PATH * 2];
+  DWORD en = GetModuleFileNameW(NULL, exeW, MAX_PATH * 2);
+  if (!en || en >= MAX_PATH * 2) {
+    jv_free(root);
+    return;
+  }
+  char *exe = tkeep(w_to_u8(exeW));
+  const Jv *cur = jv_get(servers, "qq-bot"), *args = jv_get(cur, "args");
+  bool current = cur && jv_is(cur, JV_OBJ) && _stricmp(jv_gets(cur, "command", ""), exe) == 0 && jv_len(args) == 1 &&
+                 str_eq(jv_gets(jv_at(args, 0), NULL, ""), "mcp-stdio");
+  if (!current) {
+    Jv *entry = jv_obj(), *argArr = jv_arr();
+    jv_sets(entry, "command", exe);
+    jv_pushs(argArr, "mcp-stdio");
+    jv_set(entry, "args", argArr);
+    jv_set(servers, "qq-bot", entry);
+    if (json_write_atomic(path, root)) log_line("INFO", tfmt("Mounted QQ tools for Gemini (agy) from %s", exe), NULL);
+    else log_line("WARN", tfmt("Could not update the agy MCP config: %s", path), NULL);
+  }
+  jv_free(root);
+}
+
 static bool agy_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **err) {
   if (cfg->agyMcpClient) {
     *err = tfmt("Gemini 使用 MCP 客户端 %s。请在独立启动的 agy 中处理 QQ 消息。", cfg->agyMcpClient);
@@ -1181,6 +1238,7 @@ static bool agy_spec(const Session *s, const Config *cfg, SpawnSpec *sp, char **
   mkdirs(ws);
   mkdirs(MEDIA_DIR);
   sp->bin = agy_bin(cfg);
+  ensure_agy_mcp_server(sp->bin);
   sp->cwd = ws;
   sp->managedAgy = true;
   // Gemini draws with Antigravity's built-in generate_image (/画图).

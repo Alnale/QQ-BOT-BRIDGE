@@ -134,6 +134,7 @@ QQBot.exe（C 网关 + WebView2 桌面宿主）
 
 - **HTTP 端点（推荐）**：`http://127.0.0.1:18790/mcp?client=<客户端名称>`（仅限本机访问，需携带 `Authorization: Bearer <token>`，Token 位于 `data\mcp-token.txt` 或通过 `QQ_MCP_TOKEN` 指定）。Claude Code、Antigravity（`agy`）、Cursor、Codex 等均推荐直连 HTTP，不会额外拉起常驻子进程；DeepSeek 原生后端在创建会话时也会自动挂载该端点。
 - **Stdio 模式（可选）**：支持以 `QQBot.exe mcp-stdio` 作为本地 stdio MCP 服务注册，适用于不支持 Streamable HTTP 的客户端。
+- **自动挂载**：Gemini（`agy`）与 DeepSeek 后端无需手动配置。网关在启动常驻 `agy` 会话前会在 `~/.gemini/config/mcp_config.json` 中维护 `qq-bot` 服务（指向当前 `QQBot.exe mcp-stdio`），因此 Gemini 也能直接调用 `qq_bot_send_media` 等全部 QQ 工具；DeepSeek 则通过 ACP 自动挂载本机 HTTP MCP。
 
 ### 两种使用模式
 

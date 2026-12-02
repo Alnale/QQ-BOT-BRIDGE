@@ -12,6 +12,16 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: '2.6.1',
+    date: '2026-12',
+    title: 'Gemini 自动挂载 QQ 工具',
+    items: [
+      '修复常驻 Gemini（agy）会话没有挂载 QQ 工具的问题：网关会在启动前自动维护 agy 的 mcp_config.json 中的 qq-bot MCP 服务，模型现在可以直接调用 qq_bot_send_media、qq_bot_library、qq_bot_send_card 等全部 QQ 工具',
+      '修复 /画图、/表情 生成图片后无法发到聊天的问题：提示词明确要求使用 qq_bot_send_media，并带上当前消息的 chat_key 与 msg_id',
+      '自动挂载只增改 qq-bot 一项，保留用户已有的其他 MCP 服务配置，exe 路径变化时自动同步',
+    ],
+  },
+  {
     version: '2.6.0',
     date: '2026-12',
     title: '白名单分级与群功能白名单管理',

@@ -97,9 +97,9 @@ PromptCommand expand_prompt_command(const char *text, bool hasQuote, bool isGrou
     else r.prompt = tfmt("联网搜索：%s\n给出 3 到 5 条要点，信息要新，标注日期。来源链接放最后；群里直接发网址可能被拦，必要时用图文卡片发链接。", extra);
   } else if (str_eq(cmd, "/画图")) {
     if (!*extra) r.usage = tdup("用法：/画图 画面描述，例如：/画图 一只戴墨镜的橘猫在海边");
-    else r.prompt = tfmt("根据这个描述生成一张图片，并作为图片发到当前聊天：%s\n发出后用一句话说明画了什么。如果你没有可用的生成图片工具，直接说明，不要假装画好了。", extra);
+    else r.prompt = tfmt("根据这个描述生成一张图片，并用 qq_bot_send_media 工具（file_type=1，chat_key 和 msg_id 用本条消息头部的值）把图片发到当前聊天：%s\n发出后用一句话说明画了什么。如果你没有可用的生成图片或发送图片工具，直接说明，不要假装画好了。", extra);
   } else if (str_eq(cmd, "/表情")) {
-    r.prompt = tfmt("从表情包库里挑一张最符合%s的表情包，作为图片发到当前聊天，最多再配一句很短的话。", *extra ? tfmt("「%s」", extra) : "最近聊天气氛");
+    r.prompt = tfmt("从表情包库里挑一张最符合%s的表情包，用 qq_bot_send_media 工具（chat_key 和 msg_id 用本条消息头部的值）作为图片发到当前聊天，最多再配一句很短的话。", *extra ? tfmt("「%s」", extra) : "最近聊天气氛");
   } else if (str_eq(cmd, "/提醒")) {
     if (!*extra) r.usage = tdup("用法：/提醒 时间 事情，例如：/提醒 10分钟后 开会、/提醒 明天早上8点 交作业");
     else
