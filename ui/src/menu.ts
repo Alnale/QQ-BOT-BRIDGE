@@ -3,7 +3,7 @@
 import { app, on, refreshChats } from './app.ts';
 import { auroraKick } from './aurora.ts';
 import { api, inHost } from './bridge.ts';
-import { beam, channels, decode, jolt, shards } from './glitch.ts';
+import { beam, channels, decode, shards } from './glitch.ts';
 import { cancelClipAnimations, EASE_IN, EASE_OUT, reduced, SPRING_SOFT } from './motion.ts';
 import type { Chat } from './types.ts';
 import { confirmDialog, h, toast } from './util.ts';
@@ -758,127 +758,171 @@ function shakeCounter(el: HTMLElement): void {
   );
 }
 
-// Scenes swap in QQBot's signature motion language: a glitch beam + shard burst fires between the
-// scene cards while the chosen label decodes out of noise, the WebGL aurora surges in the travel
-// direction, and the workspace sheets tilt away / settle flat in 3D perspective.
-let sceneSwitching = false;
+// Scenes swap in QQBot's signature motion language:
+//   - A persistent liquid-glass lens glides across the scene cards with a brief cyan/magenta split
+//     beam & title decode, while the WebGL aurora surges in the travel direction.
+//   - The left editor performs a true overlapping cross-slide (outgoing scene detaches into an
+//     absolute ghost layer while incoming sheets settle in from the travel side, with zero blank
+//     flash and zero scroll-height collapse), fully interruptible on rapid clicks.
+//   - The right sticky preview phone stays anchored in place and morphs its inner badge, command
+//     items, bottom bar, and collapsible quota meter cleanly without disturbing position:sticky.
+let sceneSeq = 0;
+
+function animatePreviewSceneMorph(dir: 1 | -1): void {
+  if (still() || !previewDom) return;
+  const dom = previewDom;
+  const cancelOwn = (el: HTMLElement) => {
+    for (const a of el.getAnimations()) {
+      if (a.effect instanceof KeyframeEffect && a.effect.target === el) a.cancel();
+    }
+  };
+
+  // Gentle kinetic nudge on the phone shell itself (leaving sticky previewColEl untouched)
+  cancelOwn(dom.phone);
+  dom.phone.animate(
+    [
+      { transform: `translate3d(${dir * 6}px, 0, 0)` },
+      { transform: 'none' },
+    ],
+    { duration: 300, easing: SPRING_SOFT },
+  );
+
+  for (const el of [dom.headBadge, dom.cmdTitle, dom.cmdCount]) {
+    cancelOwn(el);
+    el.animate(
+      [
+        { opacity: 0, transform: `translate3d(${dir * 10}px, 0, 0)` },
+        { opacity: 1, transform: 'none' },
+      ],
+      { duration: 240, easing: EASE_OUT },
+    );
+  }
+
+  const cmdItems = dom.cmdBox.hidden
+    ? [dom.cmdEmpty]
+    : Array.from(dom.cmdBox.querySelectorAll<HTMLElement>(':scope > .qq-mock-cmd')).slice(0, 6);
+  cmdItems.forEach((el, i) => {
+    cancelOwn(el);
+    el.animate(
+      [
+        { opacity: 0, transform: `translate3d(${dir * 14}px, 0, 0)` },
+        { opacity: 1, transform: 'none' },
+      ],
+      { duration: 240, delay: 20 + i * 20, easing: EASE_OUT, fill: 'backwards' },
+    );
+  });
+
+  const bottomChild = dom.bottomSlot.firstElementChild as HTMLElement | null;
+  if (bottomChild) {
+    cancelOwn(bottomChild);
+    bottomChild.animate(
+      [
+        { opacity: 0, transform: 'translate3d(0, 7px, 0)' },
+        { opacity: 1, transform: 'none' },
+      ],
+      { duration: 250, easing: SPRING_SOFT },
+    );
+  }
+}
 
 function switchScene(next: Scope): void {
-  if (scene === next || sceneSwitching || panelSwitching || menuSwitching) return;
+  if (scene === next || panelSwitching || menuSwitching) return;
   const dir: 1 | -1 = next === 'group' ? 1 : -1;
-  const prevCard = sceneBarEl.querySelector<HTMLElement>('.menu-scene-card.active');
-  const prevTitle = prevCard?.querySelector<HTMLElement>('.menu-scene-name');
-  const prevRect = prevCard
-    ? {
-        x: prevCard.offsetLeft,
-        y: prevCard.offsetTop,
-        w: prevCard.offsetWidth,
-        h: prevCard.offsetHeight,
-      }
-    : null;
+  const seq = ++sceneSeq;
+  const prevScope = scene;
+  const sdom = ensureSceneBarDom();
+  const prevTitle = prevScope === 'c2c' ? sdom.c2cTitle : sdom.grpTitle;
+  const nextTitle = next === 'c2c' ? sdom.c2cTitle : sdom.grpTitle;
+  const nextCard = next === 'c2c' ? sdom.c2cCard : sdom.grpCard;
 
   scene = next;
   previewOpenGroupUid = '';
   previewBubbleText = '';
-  renderSceneBar();
+  renderSceneBar(false);
 
-  const nextCard = sceneBarEl.querySelector<HTMLElement>('.menu-scene-card.active');
-  const nextTitle = nextCard?.querySelector<HTMLElement>('.menu-scene-name');
-  if (!still() && nextCard) {
-    if (prevTitle) channels(prevTitle, 'out', 220);
-    if (prevRect) {
-      shards(sceneBarEl, prevRect.x, prevRect.y, prevRect.w, prevRect.h, 'in', 0, 10);
-      beam(
-        sceneBarEl,
-        prevRect.x + prevRect.w / 2,
-        nextCard.offsetLeft + nextCard.offsetWidth / 2,
-        nextCard.offsetTop + nextCard.offsetHeight / 2,
-        60,
-        130,
-      );
-    }
-    jolt(sceneBarEl, 130, 120, 2);
-    shards(sceneBarEl, nextCard.offsetLeft, nextCard.offsetTop, nextCard.offsetWidth, nextCard.offsetHeight, 'out', 130, 14);
-    nextCard.animate(
-      [
-        { transform: 'scale(0.985)' },
-        { transform: 'scale(1.008)', offset: 0.45 },
-        { transform: 'none' },
-      ],
-      { duration: 360, delay: 90, easing: SPRING_SOFT },
-    );
-    nextCard
-      .querySelector<HTMLElement>('.menu-scene-dot')
-      ?.animate(
-        [
-          { transform: 'scale(0.35)', opacity: 0.3 },
-          { transform: 'scale(1.45)', opacity: 1, offset: 0.55 },
-          { transform: 'scale(1.2)', opacity: 1 },
-        ],
-        { duration: 420, delay: 100, easing: SPRING_SOFT },
-      );
-    if (nextTitle) {
-      channels(nextTitle, 'in', 440, 120);
-      decode(nextTitle, 340, 120);
-    }
+  if (!still()) {
+    channels(prevTitle, 'out', 180, 0, 0.55);
+    channels(nextTitle, 'in', 320, 45, 0.65);
+    decode(nextTitle, 240, 45);
     auroraKick(dir, nextCard.getBoundingClientRect());
   }
 
-  let committed = false;
-  let fallback = 0;
-  let outs: Animation[] = [];
-  const commit = () => {
-    if (committed) return;
-    committed = true;
-    window.clearTimeout(fallback);
-    for (const animation of outs) animation.cancel();
-    renderWorkspace();
-    if (!still()) {
-      const cols = [editorColEl, previewColEl];
-      cols.forEach((col, i) => {
-        col.animate(
-          [
-            {
-              transform: `perspective(1600px) translate3d(${dir * 3.5}%, 0, -60px) rotateY(${-dir * 4.5}deg)`,
-              opacity: 0,
-            },
-            { opacity: 1, offset: 0.35 },
-            { transform: 'none', opacity: 1 },
-          ],
-          { duration: 420, delay: i * 45, easing: EASE_OUT, fill: 'backwards' },
-        );
-      });
-      const cards = Array.from(editorColEl.querySelectorAll<HTMLElement>('.menu-item-card')).slice(0, 8);
-      cards.forEach((el, i) => {
-        el.animate(
-          [
-            { opacity: 0, transform: 'translateY(8px)' },
-            { opacity: 1, transform: 'none' },
-          ],
-          { duration: 320, delay: 90 + i * 24, easing: EASE_OUT, fill: 'backwards' },
-        );
-      });
-    }
-    sceneSwitching = false;
-  };
   if (still()) {
-    commit();
+    for (const stale of editorColEl.querySelectorAll('.menu-scene-leaving')) stale.remove();
+    editorColEl.style.minHeight = '';
+    renderWorkspace();
     return;
   }
-  sceneSwitching = true;
+
   cancelClipAnimations(editorColEl);
   cancelClipAnimations(previewColEl);
-  outs = [editorColEl, previewColEl].map((col) =>
-    col.animate(
+  for (const stale of editorColEl.querySelectorAll('.menu-scene-leaving')) stale.remove();
+
+  const oldHeight = editorColEl.offsetHeight;
+  const oldNodes = Array.from(editorColEl.children) as HTMLElement[];
+  for (const node of oldNodes) {
+    for (const anim of node.getAnimations()) anim.cancel();
+  }
+
+  let leaving: HTMLElement | null = null;
+  if (oldNodes.length) {
+    leaving = h('div', { class: 'menu-scene-leaving', 'aria-hidden': 'true' });
+    for (const node of oldNodes) {
+      if (node.id) node.removeAttribute('id');
+      for (const withId of node.querySelectorAll('[id]')) withId.removeAttribute('id');
+      leaving.append(node);
+    }
+  }
+
+  renderWorkspace();
+  animatePreviewSceneMorph(dir);
+
+  const incoming = Array.from(editorColEl.children) as HTMLElement[];
+  const newHeight = editorColEl.offsetHeight;
+  editorColEl.style.minHeight = oldHeight > newHeight ? `${oldHeight}px` : '';
+
+  if (leaving) {
+    editorColEl.append(leaving);
+    const ghost = leaving;
+    const outAnim = ghost.animate(
       [
-        { transform: 'none', opacity: 1, filter: 'blur(0)' },
-        { transform: `perspective(1600px) translate3d(${-dir * 2.5}%, 0, -90px)`, opacity: 0, filter: 'blur(6px)' },
+        { transform: 'none', opacity: 1 },
+        { transform: `translate3d(${-dir * 26}px, 0, 0) scale(0.988)`, opacity: 0 },
       ],
-      { duration: 165, easing: EASE_IN, fill: 'forwards' },
-    ),
-  );
-  fallback = window.setTimeout(commit, 260);
-  void Promise.all(outs.map((a) => a.finished.catch(() => undefined))).then(commit);
+      { duration: 200, easing: EASE_IN, fill: 'forwards' },
+    );
+    void outAnim.finished.catch(() => undefined).finally(() => {
+      ghost.remove();
+      if (seq === sceneSeq) editorColEl.style.minHeight = '';
+    });
+  } else {
+    editorColEl.style.minHeight = '';
+  }
+
+  incoming.forEach((el, i) => {
+    el.animate(
+      [
+        {
+          transform: `perspective(1400px) translate3d(${dir * 28}px, 6px, -24px) rotateY(${-dir * 2.2}deg) scale(0.992)`,
+          opacity: 0,
+        },
+        { opacity: 1, offset: 0.35 },
+        { transform: 'none', opacity: 1 },
+      ],
+      { duration: 360, delay: 35 + i * 45, easing: EASE_OUT, fill: 'backwards' },
+    );
+  });
+
+  const cards = Array.from(editorColEl.querySelectorAll<HTMLElement>('.menu-sheet .menu-item-card')).slice(0, 6);
+  cards.forEach((el, i) => {
+    el.animate(
+      [
+        { opacity: 0, transform: 'translate3d(0, 7px, 0)' },
+        { opacity: 1, transform: 'none' },
+      ],
+      { duration: 250, delay: 75 + i * 20, easing: EASE_OUT, fill: 'backwards' },
+    );
+  });
 }
 
 function selectMenuPreset(localId: string): void {
@@ -900,7 +944,7 @@ function selectMenuPreset(localId: string): void {
 }
 
 function switchMenuPreset(localId: string): void {
-  if (menuSwitching || sceneSwitching || panelSwitching || selectedMenuId === localId) return;
+  if (menuSwitching || panelSwitching || selectedMenuId === localId) return;
   const from = localMenus.findIndex((m) => m.local_id === selectedMenuId);
   const to = localMenus.findIndex((m) => m.local_id === localId);
   const dir: 1 | -1 = to >= 0 && from >= 0 ? (to > from ? 1 : -1) : 1;
@@ -946,7 +990,7 @@ function switchMenuPreset(localId: string): void {
 let panelSwitching = false;
 
 function switchPanel(s: Scope, panelId: string): void {
-  if (panelSwitching || sceneSwitching || panelDrafts[s].localId === panelId) return;
+  if (panelSwitching || panelDrafts[s].localId === panelId) return;
   const list = panelsOf(s);
   const from = list.findIndex((p) => p.local_id === panelDrafts[s].localId);
   const to = list.findIndex((p) => p.local_id === panelId);
@@ -1962,56 +2006,150 @@ function syncTopBar(): void {
   }
 }
 
-function renderSceneBar(): void {
-  if (!sceneBarEl) return;
-  const c2cActive = scene === 'c2c';
+interface SceneBarDom {
+  lens: HTMLElement;
+  c2cCard: HTMLElement;
+  grpCard: HTMLElement;
+  c2cTitle: HTMLElement;
+  grpTitle: HTMLElement;
+  c2cDot: HTMLElement;
+  grpDot: HTMLElement;
+  c2cStat1: HTMLElement;
+  c2cStat2: HTMLElement;
+  grpStat1: HTMLElement;
+}
+
+let sceneBarDom: SceneBarDom | null = null;
+let sceneLensAnim: Animation | null = null;
+let sceneLensReady = false;
+let sceneBarResizeObs: ResizeObserver | null = null;
+
+function ensureSceneBarDom(): SceneBarDom {
+  if (sceneBarDom && sceneBarDom.c2cCard.isConnected) return sceneBarDom;
+  const lens = h('div', { class: 'menu-scene-lens', 'aria-hidden': 'true' });
+  const c2cDot = h('span', { class: 'menu-scene-dot', 'aria-hidden': 'true' });
+  const c2cTitle = h('span', { class: 'menu-scene-name', 'data-text': '好友场景' }, '好友场景');
+  const c2cStat1 = h('span', { class: 'menu-stat-chip' }, '');
+  const c2cStat2 = h('span', { class: 'menu-stat-chip' }, '');
   const c2cCard = h(
     'button',
     {
       type: 'button',
-      class: `menu-scene-card${c2cActive ? ' active' : ''}`,
-      'aria-pressed': String(c2cActive),
+      class: 'menu-scene-card',
+      'aria-pressed': 'false',
       onclick: () => switchScene('c2c'),
     },
-    h(
-      'div',
-      { class: 'menu-scene-head' },
-      h('span', { class: 'menu-scene-dot', 'aria-hidden': 'true' }),
-      h('span', { class: 'menu-scene-name', 'data-text': '好友场景' }, '好友场景'),
-      h('span', { class: 'menu-scene-tag' }, '私聊 C2C'),
-    ),
-    h(
-      'div',
-      { class: 'menu-scene-stats' },
-      h('span', { class: 'menu-stat-chip' }, `菜单方案 ${localMenus.length} 套 · ${menuItems.length}/${limits.menu.maxItems} 项`),
-      h('span', { class: 'menu-stat-chip' }, `好友面板 ${c2cPanels.length} 个 · QQ ${syncedCount(c2cPanels)}`),
-    ),
+    h('div', { class: 'menu-scene-head' }, c2cDot, c2cTitle, h('span', { class: 'menu-scene-tag' }, '私聊 C2C')),
+    h('div', { class: 'menu-scene-stats' }, c2cStat1, c2cStat2),
   );
 
+  const grpDot = h('span', { class: 'menu-scene-dot', 'aria-hidden': 'true' });
+  const grpTitle = h('span', { class: 'menu-scene-name', 'data-text': '群聊场景' }, '群聊场景');
+  const grpStat1 = h('span', { class: 'menu-stat-chip' }, '');
   const grpCard = h(
     'button',
     {
       type: 'button',
-      class: `menu-scene-card${!c2cActive ? ' active' : ''}`,
-      'aria-pressed': String(!c2cActive),
+      class: 'menu-scene-card',
+      'aria-pressed': 'false',
       onclick: () => switchScene('group'),
     },
-    h(
-      'div',
-      { class: 'menu-scene-head' },
-      h('span', { class: 'menu-scene-dot', 'aria-hidden': 'true' }),
-      h('span', { class: 'menu-scene-name', 'data-text': '群聊场景' }, '群聊场景'),
-      h('span', { class: 'menu-scene-tag' }, '群内 @机器人'),
-    ),
-    h(
-      'div',
-      { class: 'menu-scene-stats' },
-      h('span', { class: 'menu-stat-chip' }, `群聊面板 ${groupPanels.length} 个 · QQ ${syncedCount(groupPanels)}`),
-      h('span', { class: 'menu-stat-chip' }, '支持仅管理员 · 指定群灰度'),
-    ),
+    h('div', { class: 'menu-scene-head' }, grpDot, grpTitle, h('span', { class: 'menu-scene-tag' }, '群内 @机器人')),
+    h('div', { class: 'menu-scene-stats' }, grpStat1, h('span', { class: 'menu-stat-chip' }, '支持仅管理员 · 指定群灰度')),
   );
 
-  sceneBarEl.replaceChildren(c2cCard, grpCard);
+  sceneBarEl.replaceChildren(lens, c2cCard, grpCard);
+  sceneLensReady = false;
+  sceneBarDom = { lens, c2cCard, grpCard, c2cTitle, grpTitle, c2cDot, grpDot, c2cStat1, c2cStat2, grpStat1 };
+  if (typeof ResizeObserver !== 'undefined') {
+    sceneBarResizeObs?.disconnect();
+    sceneBarResizeObs = new ResizeObserver(() => positionSceneLens(true));
+    sceneBarResizeObs.observe(sceneBarEl);
+  }
+  return sceneBarDom;
+}
+
+function positionSceneLens(instant: boolean): void {
+  if (!sceneBarEl || !sceneBarDom) return;
+  const { lens, c2cCard, grpCard, c2cDot, grpDot } = sceneBarDom;
+  const target = scene === 'c2c' ? c2cCard : grpCard;
+  const tx = target.offsetLeft;
+  const ty = target.offsetTop;
+  const tw = target.offsetWidth;
+  const th = target.offsetHeight;
+  if (tw === 0 || th === 0) return;
+
+  const wasReady = sceneLensReady;
+  const barRect = sceneBarEl.getBoundingClientRect();
+  const prevRect = wasReady ? lens.getBoundingClientRect() : null;
+  const fx = prevRect ? prevRect.left - barRect.left : tx;
+  const fy = prevRect ? prevRect.top - barRect.top : ty;
+  const fw = prevRect && prevRect.width > 0 ? prevRect.width : tw;
+  const fh = prevRect && prevRect.height > 0 ? prevRect.height : th;
+
+  sceneLensAnim?.cancel();
+  sceneLensAnim = null;
+
+  lens.style.width = `${tw}px`;
+  lens.style.height = `${th}px`;
+  lens.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+  sceneLensReady = true;
+  lens.classList.add('ready');
+  sceneBarEl.classList.add('has-lens');
+
+  const moved = Math.abs(fx - tx) > 2 || Math.abs(fy - ty) > 2;
+  if (instant || !wasReady || !moved || still()) return;
+
+  const baseShadow = getComputedStyle(lens).boxShadow;
+  const horizontal = Math.abs(tx - fx) >= Math.abs(ty - fy);
+  const stretch = horizontal ? 'scaleX(1.032) scaleY(0.978)' : 'scaleX(0.982) scaleY(1.032)';
+  const midX = (fx + tx) / 2;
+  const midY = (fy + ty) / 2;
+  const sx = fw / tw;
+  const sy = fh / th;
+
+  sceneLensAnim = lens.animate(
+    [
+      { transform: `translate3d(${fx}px, ${fy}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`, boxShadow: baseShadow },
+      {
+        transform: `translate3d(${midX.toFixed(1)}px, ${midY.toFixed(1)}px, 0) ${stretch}`,
+        boxShadow: `${baseShadow}, -3px 0 0 rgba(0, 229, 255, 0.55), 3px 0 0 rgba(255, 40, 190, 0.55)`,
+        offset: 0.36,
+      },
+      { transform: `translate3d(${tx}px, ${ty}px, 0)`, boxShadow: baseShadow },
+    ],
+    { duration: 360, easing: SPRING_SOFT },
+  );
+  void sceneLensAnim.finished.catch(() => undefined).finally(() => {
+    sceneLensAnim = null;
+  });
+
+  for (const old of sceneBarEl.querySelectorAll('.shard, .beam')) old.remove();
+  beam(sceneBarEl, fx + fw / 2, tx + tw / 2, (fy + fh / 2 + ty + th / 2) / 2, 18, 130);
+  shards(sceneBarEl, tx, ty, tw, th, 'out', 85, 9);
+  const dot = scene === 'c2c' ? c2cDot : grpDot;
+  dot.animate(
+    [
+      { transform: 'scale(0.5)', opacity: 0.45 },
+      { transform: 'scale(1.42)', opacity: 1, offset: 0.55 },
+      { transform: 'scale(1.2)', opacity: 1 },
+    ],
+    { duration: 360, delay: 40, easing: SPRING_SOFT },
+  );
+}
+
+function renderSceneBar(instantLens = true): void {
+  if (!sceneBarEl) return;
+  const sdom = ensureSceneBarDom();
+  const c2cActive = scene === 'c2c';
+  sdom.c2cCard.classList.toggle('active', c2cActive);
+  sdom.c2cCard.setAttribute('aria-pressed', String(c2cActive));
+  sdom.grpCard.classList.toggle('active', !c2cActive);
+  sdom.grpCard.setAttribute('aria-pressed', String(!c2cActive));
+  setTextIfChanged(sdom.c2cStat1, `菜单方案 ${localMenus.length} 套 · ${menuItems.length}/${limits.menu.maxItems} 项`);
+  setTextIfChanged(sdom.c2cStat2, `好友面板 ${c2cPanels.length} 个 · QQ ${syncedCount(c2cPanels)}`);
+  setTextIfChanged(sdom.grpStat1, `群聊面板 ${groupPanels.length} 个 · QQ ${syncedCount(groupPanels)}`);
+  positionSceneLens(instantLens);
 }
 
 // ---- Rendering: C2C Custom Menu Editor ----
@@ -3048,6 +3186,7 @@ interface PreviewDom {
   groupInputBar: HTMLElement;
   groupAtEl: HTMLElement;
   meters: HTMLElement;
+  menuMeterWrap: HTMLElement;
   menuMeter: MeterDom;
   panelMeter: MeterDom;
   totalMeter: MeterDom;
@@ -3057,12 +3196,150 @@ interface PreviewDom {
 let previewDom: PreviewDom | null = null;
 let lastPreviewCtx = '';
 let lastBubbleText = '';
+interface PreviewCmdEntry {
+  el: HTMLElement;
+  topEl: HTMLElement;
+  nameEl: HTMLElement;
+  descEl: HTMLElement | null;
+  linkBadge: HTMLElement | null;
+  adminBadge: HTMLElement | null;
+  linkAnim: Animation | null;
+  adminAnim: Animation | null;
+  type: 'command' | 'link';
+  title: string;
+  desc: string;
+  admin: boolean;
+  link: string;
+}
+
+interface PreviewSubEntry {
+  el: HTMLElement;
+  labelEl: HTMLElement;
+  valEl: HTMLElement;
+  sig: string;
+}
+
 let lastOpenSubUid = '';
 let activeSubmenuEl: HTMLElement | null = null;
-const previewCmdNodes = new Map<string, { el: HTMLElement; sig: string }>();
+let submenuSeq = 0;
+let submenuSlotAnim: Animation | null = null;
+let submenuBoxAnim: Animation | null = null;
+const previewCmdNodes = new Map<string, PreviewCmdEntry>();
 const previewMenuNodes = new Map<string, { el: HTMLElement; sig: string }>();
-const previewSubNodes = new Map<string, { el: HTMLElement; sig: string }>();
+const previewSubNodes = new Map<string, PreviewSubEntry>();
 const lastPulseAt = new WeakMap<HTMLElement, number>();
+
+function placeChildAt(parent: HTMLElement, child: HTMLElement, index: number, offset = 0): void {
+  let pos = 0;
+  let ref: HTMLElement | null = null;
+  for (let node = parent.firstElementChild as HTMLElement | null; node; node = node.nextElementSibling as HTMLElement | null) {
+    if (node.dataset.exiting === '1') continue;
+    if (pos === offset + index) {
+      ref = node;
+      break;
+    }
+    pos++;
+  }
+  if (ref === child) return;
+  parent.insertBefore(child, ref);
+}
+
+function scrollChildIntoBox(box: HTMLElement, child: HTMLElement, axis: 'y' | 'x'): void {
+  if (!box.isConnected || !child.isConnected) return;
+  const br = box.getBoundingClientRect();
+  const cr = child.getBoundingClientRect();
+  const pad = 6;
+  const behavior: ScrollBehavior = still() ? 'auto' : 'smooth';
+  if (axis === 'y') {
+    if (cr.top < br.top + pad) {
+      box.scrollTo({ top: Math.max(0, box.scrollTop + (cr.top - br.top) - pad), behavior });
+    } else if (cr.bottom > br.bottom - pad) {
+      box.scrollTo({ top: box.scrollTop + (cr.bottom - br.bottom) + pad, behavior });
+    }
+  } else {
+    if (cr.left < br.left + pad) {
+      box.scrollTo({ left: Math.max(0, box.scrollLeft + (cr.left - br.left) - pad), behavior });
+    } else if (cr.right > br.right - pad) {
+      box.scrollTo({ left: box.scrollLeft + (cr.right - br.right) + pad, behavior });
+    }
+  }
+}
+
+function setTextIfChanged(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function togglePreviewBadge(
+  entry: PreviewCmdEntry,
+  kind: 'link' | 'admin',
+  show: boolean,
+  animate: boolean,
+): void {
+  const badgeKey = kind === 'admin' ? 'adminBadge' : 'linkBadge';
+  const animKey = kind === 'admin' ? 'adminAnim' : 'linkAnim';
+  const prevAnim = entry[animKey];
+  if (prevAnim) {
+    entry[animKey] = null;
+    prevAnim.cancel();
+  }
+  if (show) {
+    let badge = entry[badgeKey];
+    if (!badge) {
+      badge = h('span', { class: `qq-mock-badge ${kind}` }, kind === 'admin' ? '仅管理员' : '链接');
+      entry[badgeKey] = badge;
+    }
+    if (kind === 'link') {
+      const before = entry.adminBadge && entry.adminBadge.parentElement === entry.topEl ? entry.adminBadge : null;
+      if (badge.parentElement !== entry.topEl || badge.nextElementSibling !== before) {
+        entry.topEl.insertBefore(badge, before);
+      }
+    } else if (badge.parentElement !== entry.topEl) {
+      entry.topEl.append(badge);
+    }
+    if (animate && !still()) {
+      const anim = badge.animate(
+        [
+          { opacity: 0, transform: 'translateX(-4px) scale(0.72)' },
+          { opacity: 1, transform: 'translateX(0) scale(1.06)', offset: 0.65 },
+          { opacity: 1, transform: 'none' },
+        ],
+        { duration: 240, easing: SPRING_SOFT },
+      );
+      entry[animKey] = anim;
+      void anim.finished
+        .then(() => {
+          if (entry[animKey] === anim) entry[animKey] = null;
+        })
+        .catch(() => undefined);
+    }
+    return;
+  }
+
+  const badge = entry[badgeKey];
+  if (!badge) return;
+  if (!animate || still() || !badge.isConnected) {
+    badge.remove();
+    entry[badgeKey] = null;
+    return;
+  }
+  const anim = badge.animate(
+    [
+      { opacity: 1, transform: 'none' },
+      { opacity: 0, transform: 'translateX(-4px) scale(0.72)' },
+    ],
+    { duration: 150, easing: EASE_IN, fill: 'forwards' },
+  );
+  entry[animKey] = anim;
+  void anim.finished
+    .then(() => {
+      if (entry[animKey] === anim) {
+        entry[animKey] = null;
+        badge.remove();
+        if (entry[badgeKey] === badge) entry[badgeKey] = null;
+      }
+    })
+    .catch(() => undefined);
+}
 
 function pulsePreviewNode(el: HTMLElement): void {
   if (still() || !el.isConnected) return;
@@ -3090,12 +3367,13 @@ function makeMeterDom(label: string): MeterDom {
 function updateMeterDom(m: MeterDom, label: string, used: number, max: number): void {
   const pct = Math.min(100, Math.round((used / Math.max(1, max)) * 100));
   const state = used > max ? 'over' : pct >= 85 ? 'warn' : 'ok';
-  if (m.labelEl.textContent !== label) m.labelEl.textContent = label;
-  const txt = `${used} / ${max}`;
-  if (m.valEl.textContent !== txt) m.valEl.textContent = txt;
-  m.valEl.className = state;
-  m.fillEl.className = `menu-meter-fill ${state}`;
-  m.fillEl.style.width = `${pct}%`;
+  setTextIfChanged(m.labelEl, label);
+  setTextIfChanged(m.valEl, `${used} / ${max}`);
+  if (m.valEl.className !== state) m.valEl.className = state;
+  const fillCls = `menu-meter-fill ${state}`;
+  if (m.fillEl.className !== fillCls) m.fillEl.className = fillCls;
+  const w = `${pct}%`;
+  if (m.fillEl.style.width !== w) m.fillEl.style.width = w;
 }
 
 function ensurePreviewDom(): PreviewDom {
@@ -3134,6 +3412,7 @@ function ensurePreviewDom(): PreviewDom {
   );
 
   const menuMeter = makeMeterDom('好友一级菜单');
+  const menuMeterWrap = h('div', { class: 'menu-meter-wrap' }, menuMeter.row);
   const panelMeter = makeMeterDom('当前好友面板指令');
   const totalMeter = makeMeterDom('QQ 已同步面板配额');
   const metersNote = h('div', { class: 'menu-meters-note' }, '');
@@ -3141,7 +3420,7 @@ function ensurePreviewDom(): PreviewDom {
     'section',
     { class: 'menu-preview-shell menu-meters-card' },
     h('div', { class: 'menu-meters-title' }, '官方文档上限监控'),
-    menuMeter.row,
+    menuMeterWrap,
     panelMeter.row,
     totalMeter.row,
     metersNote,
@@ -3171,6 +3450,7 @@ function ensurePreviewDom(): PreviewDom {
     groupInputBar,
     groupAtEl,
     meters,
+    menuMeterWrap,
     menuMeter,
     panelMeter,
     totalMeter,
@@ -3179,25 +3459,98 @@ function ensurePreviewDom(): PreviewDom {
   return previewDom;
 }
 
+function submenuOriginFor(dom: PreviewDom, uid: string): string {
+  const btn = previewMenuNodes.get(uid)?.el;
+  if (!btn || !btn.isConnected || !dom.phone.isConnected) return 'center bottom';
+  const phoneRect = dom.phone.getBoundingClientRect();
+  const btnRect = btn.getBoundingClientRect();
+  if (phoneRect.width <= 0) return 'center bottom';
+  const pct = Math.max(10, Math.min(90, Math.round(((btnRect.left + btnRect.width / 2 - phoneRect.left) / phoneRect.width) * 100)));
+  return `${pct}% bottom`;
+}
+
+function buildPreviewSubEntries(subs: SubMenuItem[], listEl: HTMLElement): void {
+  previewSubNodes.clear();
+  for (const sub of subs) {
+    const suid = (sub._uid ??= nextUid());
+    const label = sub.name.trim() || '未命名子项';
+    const val = sub.type === 'link' ? '↗' : sub.send_message?.trim() || '';
+    const sig = `${sub.type}|${label}|${val}|${sub.link ?? ''}`;
+    const labelEl = h('span', null, label);
+    const valEl = h('span', { class: 'qq-mock-subval' }, val);
+    const el = h('button', { type: 'button', class: 'qq-mock-subbtn', 'data-uid': suid }, labelEl, valEl);
+    el.onclick = () => {
+      previewBubbleText =
+        sub.type === 'link'
+          ? `跳转链接：${sub.link?.trim() || 'https://...'}`
+          : `发送指令：${sub.send_message?.trim() || '/'}`;
+      previewOpenGroupUid = '';
+      syncPreview();
+    };
+    previewSubNodes.set(suid, { el, labelEl, valEl, sig });
+    listEl.append(el);
+  }
+}
+
 function closePreviewSubmenu(instant = false): void {
+  const seq = ++submenuSeq;
+  const dom = previewDom;
+  const slot = dom?.submenuSlot ?? null;
   const el = activeSubmenuEl;
+  const prevUid = lastOpenSubUid;
   activeSubmenuEl = null;
   lastOpenSubUid = '';
   previewSubNodes.clear();
-  if (!el) return;
-  if (instant || still()) {
+  submenuSlotAnim?.cancel();
+  submenuSlotAnim = null;
+  submenuBoxAnim?.cancel();
+  submenuBoxAnim = null;
+  if (slot) {
+    slot.style.height = '';
+    slot.style.overflow = '';
+  }
+  if (!el) {
+    slot?.replaceChildren();
+    return;
+  }
+  if (instant || still() || !slot || !el.isConnected) {
     el.remove();
+    slot?.replaceChildren();
     return;
   }
   el.style.pointerEvents = 'none';
-  const anim = el.animate(
+  if (dom) el.style.transformOrigin = submenuOriginFor(dom, prevUid);
+  const fromH = slot.getBoundingClientRect().height;
+  slot.style.overflow = 'hidden';
+  const slotAnim = slot.animate(
+    [
+      { height: `${fromH}px`, opacity: 1 },
+      { height: '0px', opacity: 0 },
+    ],
+    { duration: 190, easing: EASE_IN, fill: 'forwards' },
+  );
+  const boxAnim = el.animate(
     [
       { opacity: 1, transform: 'none' },
-      { opacity: 0, transform: 'translateY(8px) scale(0.94)' },
+      { opacity: 0, transform: 'translate3d(0, 8px, 0) scale(0.95)' },
     ],
-    { duration: 160, easing: EASE_IN, fill: 'forwards' },
+    { duration: 170, easing: EASE_IN, fill: 'forwards' },
   );
-  void anim.finished.catch(() => undefined).finally(() => el.remove());
+  submenuSlotAnim = slotAnim;
+  submenuBoxAnim = boxAnim;
+  void Promise.all([slotAnim.finished, boxAnim.finished])
+    .catch(() => undefined)
+    .finally(() => {
+      el.remove();
+      if (seq === submenuSeq) {
+        slotAnim.cancel();
+        boxAnim.cancel();
+        submenuSlotAnim = null;
+        submenuBoxAnim = null;
+        slot.style.height = '';
+        slot.style.overflow = '';
+      }
+    });
 }
 
 function syncPreview(changedUid?: string): void {
@@ -3210,27 +3563,34 @@ function syncPreview(changedUid?: string): void {
   const sameCtx = ctxKey === lastPreviewCtx;
   lastPreviewCtx = ctxKey;
 
-  if (dom.headName.textContent !== botName) dom.headName.textContent = botName;
-  dom.headBadge.textContent = isGroup ? '群聊实时预览' : '好友实时预览';
-  dom.cmdTitle.textContent = isGroup ? `@${botName} 指令面板` : '/ 指令面板预览';
-  dom.cmdCount.textContent = `${draft.items.length} 项`;
-  dom.groupAtEl.textContent = `@${botName}`;
+  setTextIfChanged(dom.headName, botName);
+  setTextIfChanged(dom.headBadge, isGroup ? '群聊实时预览' : '好友实时预览');
+  setTextIfChanged(dom.cmdTitle, isGroup ? `@${botName} 指令面板` : '/ 指令面板预览');
+  setTextIfChanged(dom.cmdCount, `${draft.items.length} 项`);
+  setTextIfChanged(dom.groupAtEl, `@${botName}`);
 
-  // 1. Reconcile command panel preview items in place (FLIP reorder + add/remove + live edit sync pulse)
+  // 1. Reconcile command panel preview items in place (no unnecessary DOM moves / row rebuilds)
   dom.cmdEmpty.hidden = draft.items.length > 0;
   dom.cmdBox.hidden = draft.items.length === 0;
   const cmdBeforeTop = new Map<string, number>();
-  if (sameCtx && !still()) {
+  if (sameCtx && !still() && previewCmdNodes.size) {
+    const boxRect = dom.cmdBox.getBoundingClientRect();
+    const boxScroll = dom.cmdBox.scrollTop;
     for (const [uid, entry] of previewCmdNodes) {
-      if (entry.el.isConnected) cmdBeforeTop.set(uid, entry.el.getBoundingClientRect().top);
+      if (entry.el.isConnected) {
+        cmdBeforeTop.set(uid, entry.el.getBoundingClientRect().top - boxRect.top + boxScroll);
+      }
     }
   }
   const activeCmdUids = new Set(draft.items.map((it) => (it._uid ??= nextUid())));
   for (const [uid, entry] of Array.from(previewCmdNodes.entries())) {
     if (activeCmdUids.has(uid)) continue;
     previewCmdNodes.delete(uid);
+    entry.adminAnim?.cancel();
+    entry.linkAnim?.cancel();
     if (sameCtx && !still() && entry.el.isConnected) {
       const el = entry.el;
+      el.dataset.exiting = '1';
       el.style.pointerEvents = 'none';
       const out = el.animate(
         [
@@ -3245,46 +3605,57 @@ function syncPreview(changedUid?: string): void {
     }
   }
   if (!sameCtx) {
+    for (const entry of previewCmdNodes.values()) {
+      entry.adminAnim?.cancel();
+      entry.linkAnim?.cancel();
+    }
     dom.cmdBox.replaceChildren();
     previewCmdNodes.clear();
   }
-  for (const it of draft.items) {
+  let scrollTargetCmdEl: HTMLElement | null = null;
+  draft.items.forEach((it, idx) => {
     const uid = (it._uid ??= nextUid());
     const displayName = it.name.trim() || '未命名';
     const prefix = it.type === 'command' && !displayName.startsWith('/') ? '/' : '';
+    const title = `${prefix}${displayName}`;
     const desc = it.desc.trim();
-    const sig = `${it.type}|${prefix}${displayName}|${desc}|${isGroup && it.only_admin ? 1 : 0}|${it.link ?? ''}`;
+    const admin = isGroup && !!it.only_admin;
+    const isLink = it.type === 'link';
+    const link = it.link ?? '';
     let entry = previewCmdNodes.get(uid);
-    const isNew = !entry;
     if (!entry) {
-      const btn = h('button', { type: 'button', class: 'qq-mock-cmd', 'data-uid': uid });
-      entry = { el: btn, sig: '' };
-      previewCmdNodes.set(uid, entry);
-    }
-    const contentChanged = entry.sig !== sig;
-    if (contentChanged) {
-      entry.sig = sig;
-      entry.el.onclick = () => {
+      const nameEl = h('span', { class: 'qq-mock-cmd-name' }, title);
+      const topEl = h('div', { class: 'qq-mock-cmd-top' }, nameEl);
+      const descEl = desc ? h('div', { class: 'qq-mock-cmd-desc' }, desc) : null;
+      const btn = h('button', { type: 'button', class: 'qq-mock-cmd', 'data-uid': uid }, topEl, descEl);
+      const created: PreviewCmdEntry = {
+        el: btn,
+        topEl,
+        nameEl,
+        descEl,
+        linkBadge: null,
+        adminBadge: null,
+        linkAnim: null,
+        adminAnim: null,
+        type: it.type,
+        title,
+        desc,
+        admin,
+        link,
+      };
+      btn.onclick = () => {
         previewBubbleText =
-          it.type === 'link'
-            ? `打开链接：${it.link?.trim() || 'https://...'}`
-            : `填入指令：${prefix}${displayName}`;
+          created.type === 'link'
+            ? `打开链接：${created.link.trim() || 'https://...'}`
+            : `填入指令：${created.title}`;
         syncPreview();
       };
-      entry.el.replaceChildren(
-        h(
-          'div',
-          { class: 'qq-mock-cmd-top' },
-          h('span', { class: 'qq-mock-cmd-name' }, `${prefix}${displayName}`),
-          it.type === 'link' ? h('span', { class: 'qq-mock-badge link' }, '链接') : null,
-          isGroup && it.only_admin ? h('span', { class: 'qq-mock-badge admin' }, '仅管理员') : null,
-        ),
-        ...(desc ? [h('div', { class: 'qq-mock-cmd-desc' }, desc)] : []),
-      );
-    }
-    dom.cmdBox.append(entry.el);
-    if (sameCtx && !still()) {
-      if (isNew) {
+      if (isLink) togglePreviewBadge(created, 'link', true, false);
+      if (admin) togglePreviewBadge(created, 'admin', true, false);
+      entry = created;
+      previewCmdNodes.set(uid, entry);
+      placeChildAt(dom.cmdBox, entry.el, idx);
+      if (sameCtx && !still()) {
         entry.el.animate(
           [
             { opacity: 0, transform: 'translateY(8px) scale(0.96)' },
@@ -3293,17 +3664,63 @@ function syncPreview(changedUid?: string): void {
           { duration: 260, easing: SPRING_SOFT },
         );
         pulsePreviewNode(entry.el);
-      } else if (contentChanged || changedUid === uid) {
-        pulsePreviewNode(entry.el);
-        if (changedUid === uid) entry.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+      if (changedUid === uid) scrollTargetCmdEl = entry.el;
+      return;
+    }
+
+    const titleChanged = entry.title !== title;
+    const descChanged = entry.desc !== desc;
+    const linkBadgeChanged = (entry.type === 'link') !== isLink;
+    const adminChanged = entry.admin !== admin;
+    const linkUrlChanged = entry.link !== link;
+
+    if (titleChanged) {
+      entry.title = title;
+      setTextIfChanged(entry.nameEl, title);
+    }
+    if (linkBadgeChanged) {
+      entry.type = it.type;
+      togglePreviewBadge(entry, 'link', isLink, sameCtx);
+    } else {
+      entry.type = it.type;
+    }
+    if (adminChanged) {
+      entry.admin = admin;
+      togglePreviewBadge(entry, 'admin', admin, sameCtx);
+    }
+    if (descChanged) {
+      entry.desc = desc;
+      if (desc) {
+        if (!entry.descEl) {
+          entry.descEl = h('div', { class: 'qq-mock-cmd-desc' }, desc);
+          entry.el.append(entry.descEl);
+        } else {
+          setTextIfChanged(entry.descEl, desc);
+        }
+      } else if (entry.descEl) {
+        entry.descEl.remove();
+        entry.descEl = null;
       }
     }
-  }
+    if (linkUrlChanged) entry.link = link;
+
+    placeChildAt(dom.cmdBox, entry.el, idx);
+
+    const bodyChanged = titleChanged || descChanged || linkBadgeChanged || linkUrlChanged;
+    if (sameCtx && !still() && bodyChanged) {
+      pulsePreviewNode(entry.el);
+    }
+    if (changedUid === uid) scrollTargetCmdEl = entry.el;
+  });
   if (sameCtx && !still() && cmdBeforeTop.size) {
+    const boxRect = dom.cmdBox.getBoundingClientRect();
+    const boxScroll = dom.cmdBox.scrollTop;
     for (const [uid, entry] of previewCmdNodes) {
       const prev = cmdBeforeTop.get(uid);
       if (prev === undefined) continue;
-      const dy = prev - entry.el.getBoundingClientRect().top;
+      const cur = entry.el.getBoundingClientRect().top - boxRect.top + boxScroll;
+      const dy = prev - cur;
       if (Math.abs(dy) >= 1) {
         entry.el.animate([{ transform: `translate3d(0, ${dy}px, 0)` }, { transform: 'none' }], {
           duration: 230,
@@ -3312,11 +3729,15 @@ function syncPreview(changedUid?: string): void {
       }
     }
   }
+  if (sameCtx && scrollTargetCmdEl) {
+    scrollChildIntoBox(dom.cmdBox, scrollTargetCmdEl, 'y');
+  }
 
   // 2. Live preview bubble (animate only when message text actually changes)
   const bubbleDisplay =
     previewBubbleText || (isGroup ? '点击指令项可测试群聊触发效果' : '点击底部菜单可交互预览二级弹窗');
-  dom.bubbleEl.className = previewBubbleText ? 'qq-mock-bubble' : 'qq-mock-bubble muted';
+  const bubbleCls = previewBubbleText ? 'qq-mock-bubble' : 'qq-mock-bubble muted';
+  if (dom.bubbleEl.className !== bubbleCls) dom.bubbleEl.className = bubbleCls;
   if (bubbleDisplay !== lastBubbleText) {
     lastBubbleText = bubbleDisplay;
     dom.bubbleEl.textContent = bubbleDisplay;
@@ -3340,30 +3761,146 @@ function syncPreview(changedUid?: string): void {
     const wantSubUid = openGroup && openGroup.sub_menu_items?.length ? openGroup._uid! : '';
     if (!wantSubUid) {
       if (activeSubmenuEl) closePreviewSubmenu(false);
-    } else {
-      const switching = wantSubUid !== lastOpenSubUid;
-      if (switching && activeSubmenuEl) closePreviewSubmenu(false);
-      if (!activeSubmenuEl) {
-        const titleEl = h('div', { class: 'qq-mock-submenu-title' }, openGroup!.name.trim() || '二级菜单');
-        const listEl = h('div', { class: 'qq-mock-submenu-items' });
-        const box = h('div', { class: 'qq-mock-submenu', 'data-group-uid': wantSubUid }, titleEl, listEl);
-        dom.submenuSlot.append(box);
-        activeSubmenuEl = box;
-        lastOpenSubUid = wantSubUid;
-        previewSubNodes.clear();
-        if (!still()) {
-          box.animate(
+    } else if (!activeSubmenuEl || !activeSubmenuEl.isConnected) {
+      // Case A: Opening submenu from closed (or interrupting an in-flight close)
+      const startH = dom.submenuSlot.getBoundingClientRect().height;
+      const seq = ++submenuSeq;
+      submenuSlotAnim?.cancel();
+      submenuSlotAnim = null;
+      submenuBoxAnim?.cancel();
+      submenuBoxAnim = null;
+      dom.submenuSlot.style.height = '';
+      dom.submenuSlot.style.overflow = '';
+      dom.submenuSlot.replaceChildren();
+
+      const subs = openGroup!.sub_menu_items ?? [];
+      const titleEl = h('div', { class: 'qq-mock-submenu-title' }, openGroup!.name.trim() || '二级菜单');
+      const listEl = h('div', { class: 'qq-mock-submenu-items' });
+      buildPreviewSubEntries(subs, listEl);
+      const box = h('div', { class: 'qq-mock-submenu', 'data-group-uid': wantSubUid }, titleEl, listEl);
+      dom.submenuSlot.append(box);
+      activeSubmenuEl = box;
+      lastOpenSubUid = wantSubUid;
+
+      if (!still()) {
+        const targetH = box.offsetHeight;
+        box.style.transformOrigin = submenuOriginFor(dom, wantSubUid);
+        dom.submenuSlot.style.overflow = 'hidden';
+        const slotAnim = dom.submenuSlot.animate(
+          [
+            { height: `${startH}px`, opacity: startH > 0 ? 0.85 : 0 },
+            { height: `${targetH}px`, opacity: 1 },
+          ],
+          { duration: 250, easing: EASE_OUT },
+        );
+        const boxAnim = box.animate(
+          [
+            { opacity: 0, transform: 'translate3d(0, 10px, 0) scale(0.94)' },
+            { opacity: 1, transform: 'none' },
+          ],
+          { duration: 260, easing: SPRING_SOFT },
+        );
+        submenuSlotAnim = slotAnim;
+        submenuBoxAnim = boxAnim;
+        void Promise.all([slotAnim.finished, boxAnim.finished])
+          .catch(() => undefined)
+          .finally(() => {
+            if (seq === submenuSeq) {
+              submenuSlotAnim = null;
+              submenuBoxAnim = null;
+              dom.submenuSlot.style.overflow = '';
+            }
+          });
+        Array.from(listEl.children).forEach((child, i) => {
+          (child as HTMLElement).animate(
             [
-              { opacity: 0, transform: 'translateY(10px) scale(0.94)' },
+              { opacity: 0, transform: 'translate3d(0, 5px, 0)' },
               { opacity: 1, transform: 'none' },
             ],
-            { duration: 240, easing: SPRING_SOFT },
+            { duration: 200, delay: 30 + i * 22, easing: EASE_OUT, fill: 'backwards' },
           );
-        }
+        });
       }
-      // Update open submenu title & sub-items in place
-      const titleEl = activeSubmenuEl.querySelector<HTMLElement>('.qq-mock-submenu-title');
-      const listEl = activeSubmenuEl.querySelector<HTMLElement>('.qq-mock-submenu-items');
+    } else if (wantSubUid !== lastOpenSubUid) {
+      // Case B: Switching between two bottom menu tabs in place (smooth height morph + horizontal cross-slide)
+      const prevIdx = menuItems.findIndex((m) => m._uid === lastOpenSubUid);
+      const nextIdx = menuItems.findIndex((m) => m._uid === wantSubUid);
+      const dir: 1 | -1 = prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx ? -1 : 1;
+      const box = activeSubmenuEl;
+      const seq = ++submenuSeq;
+
+      const fromH = box.getBoundingClientRect().height;
+      submenuSlotAnim?.cancel();
+      submenuSlotAnim = null;
+      submenuBoxAnim?.cancel();
+      submenuBoxAnim = null;
+      dom.submenuSlot.style.height = '';
+      dom.submenuSlot.style.overflow = '';
+
+      for (const stale of box.querySelectorAll('.qq-mock-submenu-leaving')) stale.remove();
+      const oldTitle = box.querySelector<HTMLElement>(':scope > .qq-mock-submenu-title');
+      const oldList = box.querySelector<HTMLElement>(':scope > .qq-mock-submenu-items');
+      let leaving: HTMLElement | null = null;
+      if (!still() && (oldTitle || oldList)) {
+        leaving = h('div', { class: 'qq-mock-submenu-leaving', 'aria-hidden': 'true' });
+        if (oldTitle) leaving.append(oldTitle);
+        if (oldList) leaving.append(oldList);
+      }
+
+      const subs = openGroup!.sub_menu_items ?? [];
+      const newTitle = h('div', { class: 'qq-mock-submenu-title' }, openGroup!.name.trim() || '二级菜单');
+      const newList = h('div', { class: 'qq-mock-submenu-items' });
+      buildPreviewSubEntries(subs, newList);
+      box.replaceChildren(newTitle, newList);
+      box.dataset.groupUid = wantSubUid;
+      box.style.transformOrigin = submenuOriginFor(dom, wantSubUid);
+      lastOpenSubUid = wantSubUid;
+
+      if (!still()) {
+        const toH = box.getBoundingClientRect().height;
+        if (leaving) {
+          box.append(leaving);
+          const ghost = leaving;
+          const outAnim = ghost.animate(
+            [
+              { opacity: 1, transform: 'none' },
+              { opacity: 0, transform: `translate3d(${-dir * 18}px, 0, 0)` },
+            ],
+            { duration: 150, easing: EASE_IN, fill: 'forwards' },
+          );
+          void outAnim.finished.catch(() => undefined).finally(() => ghost.remove());
+        }
+        if (Math.abs(fromH - toH) >= 1) {
+          const hAnim = box.animate(
+            [{ height: `${fromH}px` }, { height: `${toH}px` }],
+            { duration: 250, easing: EASE_OUT },
+          );
+          submenuBoxAnim = hAnim;
+          void hAnim.finished.catch(() => undefined).finally(() => {
+            if (seq === submenuSeq && submenuBoxAnim === hAnim) submenuBoxAnim = null;
+          });
+        }
+        newTitle.animate(
+          [
+            { opacity: 0, transform: `translate3d(${dir * 14}px, 0, 0)` },
+            { opacity: 1, transform: 'none' },
+          ],
+          { duration: 220, easing: EASE_OUT },
+        );
+        Array.from(newList.children).forEach((child, i) => {
+          (child as HTMLElement).animate(
+            [
+              { opacity: 0, transform: `translate3d(${dir * 18}px, 0, 0)` },
+              { opacity: 1, transform: 'none' },
+            ],
+            { duration: 240, delay: 18 + i * 18, easing: EASE_OUT, fill: 'backwards' },
+          );
+        });
+      }
+    } else {
+      // Case C: Same tab remains open — reconcile title & sub-items live in place
+      const titleEl = activeSubmenuEl.querySelector<HTMLElement>(':scope > .qq-mock-submenu-title');
+      const listEl = activeSubmenuEl.querySelector<HTMLElement>(':scope > .qq-mock-submenu-items');
       const groupTitle = openGroup!.name.trim() || '二级菜单';
       if (titleEl && titleEl.textContent !== groupTitle) {
         titleEl.textContent = groupTitle;
@@ -3372,9 +3909,13 @@ function syncPreview(changedUid?: string): void {
       if (listEl) {
         const subs = openGroup!.sub_menu_items ?? [];
         const subBefore = new Map<string, number>();
-        if (!switching && !still()) {
+        if (!still() && previewSubNodes.size) {
+          const listRect = listEl.getBoundingClientRect();
+          const listScroll = listEl.scrollTop;
           for (const [suid, entry] of previewSubNodes) {
-            if (entry.el.isConnected) subBefore.set(suid, entry.el.getBoundingClientRect().top);
+            if (entry.el.isConnected) {
+              subBefore.set(suid, entry.el.getBoundingClientRect().top - listRect.top + listScroll);
+            }
           }
         }
         const activeSubSet = new Set(subs.map((x) => (x._uid ??= nextUid())));
@@ -3384,7 +3925,7 @@ function syncPreview(changedUid?: string): void {
             entry.el.remove();
           }
         }
-        for (const sub of subs) {
+        subs.forEach((sub, idx) => {
           const suid = (sub._uid ??= nextUid());
           const label = sub.name.trim() || '未命名子项';
           const val = sub.type === 'link' ? '↗' : sub.send_message?.trim() || '';
@@ -3392,12 +3933,17 @@ function syncPreview(changedUid?: string): void {
           let entry = previewSubNodes.get(suid);
           const isNew = !entry;
           if (!entry) {
-            entry = { el: h('button', { type: 'button', class: 'qq-mock-subbtn', 'data-uid': suid }), sig: '' };
+            const labelEl = h('span', null, label);
+            const valEl = h('span', { class: 'qq-mock-subval' }, val);
+            const el = h('button', { type: 'button', class: 'qq-mock-subbtn', 'data-uid': suid }, labelEl, valEl);
+            entry = { el, labelEl, valEl, sig: '' };
             previewSubNodes.set(suid, entry);
           }
           const changed = entry.sig !== sig;
           if (changed) {
             entry.sig = sig;
+            setTextIfChanged(entry.labelEl, label);
+            setTextIfChanged(entry.valEl, val);
             entry.el.onclick = () => {
               previewBubbleText =
                 sub.type === 'link'
@@ -3406,10 +3952,9 @@ function syncPreview(changedUid?: string): void {
               previewOpenGroupUid = '';
               syncPreview();
             };
-            entry.el.replaceChildren(h('span', null, label), h('span', { class: 'qq-mock-subval' }, val));
           }
-          listEl.append(entry.el);
-          if (!switching && !still()) {
+          placeChildAt(listEl, entry.el, idx);
+          if (!still()) {
             if (isNew) {
               entry.el.animate(
                 [
@@ -3422,12 +3967,15 @@ function syncPreview(changedUid?: string): void {
               pulsePreviewNode(entry.el);
             }
           }
-        }
-        if (!switching && !still() && subBefore.size) {
+        });
+        if (!still() && subBefore.size) {
+          const listRect = listEl.getBoundingClientRect();
+          const listScroll = listEl.scrollTop;
           for (const [suid, entry] of previewSubNodes) {
             const prev = subBefore.get(suid);
             if (prev === undefined) continue;
-            const dy = prev - entry.el.getBoundingClientRect().top;
+            const cur = entry.el.getBoundingClientRect().top - listRect.top + listScroll;
+            const dy = prev - cur;
             if (Math.abs(dy) >= 1) {
               entry.el.animate([{ transform: `translate3d(0, ${dy}px, 0)` }, { transform: 'none' }], {
                 duration: 210,
@@ -3442,9 +3990,13 @@ function syncPreview(changedUid?: string): void {
     // Reconcile C2C bottom menu bar buttons in place (horizontal FLIP + sync pulse)
     dom.menuBarEmpty.hidden = menuItems.length > 0;
     const barBeforeLeft = new Map<string, number>();
-    if (sameCtx && !still()) {
+    if (sameCtx && !still() && previewMenuNodes.size) {
+      const barRect = dom.menuBar.getBoundingClientRect();
+      const barScroll = dom.menuBar.scrollLeft;
       for (const [uid, entry] of previewMenuNodes) {
-        if (entry.el.isConnected) barBeforeLeft.set(uid, entry.el.getBoundingClientRect().left);
+        if (entry.el.isConnected) {
+          barBeforeLeft.set(uid, entry.el.getBoundingClientRect().left - barRect.left + barScroll);
+        }
       }
     }
     const activeMenuSet = new Set(menuItems.map((m) => (m._uid ??= nextUid())));
@@ -3453,6 +4005,7 @@ function syncPreview(changedUid?: string): void {
       previewMenuNodes.delete(uid);
       if (sameCtx && !still() && entry.el.isConnected) {
         const el = entry.el;
+        el.dataset.exiting = '1';
         el.style.pointerEvents = 'none';
         const out = el.animate(
           [
@@ -3466,7 +4019,8 @@ function syncPreview(changedUid?: string): void {
         entry.el.remove();
       }
     }
-    for (const it of menuItems) {
+    let scrollTargetMenuEl: HTMLElement | null = null;
+    menuItems.forEach((it, idx) => {
       const uid = (it._uid ??= nextUid());
       const isOpen = it.type === 'menu' && previewOpenGroupUid === uid;
       const swKey = it.switch_id || uid;
@@ -3479,11 +4033,12 @@ function syncPreview(changedUid?: string): void {
         entry = { el: h('button', { type: 'button', class: 'qq-mock-mbtn', 'data-uid': uid }), sig: '' };
         previewMenuNodes.set(uid, entry);
       }
-      entry.el.className = `qq-mock-mbtn${isOpen ? ' active' : ''}${it.type === 'switch' && swOn ? ' on' : ''}`;
+      const nextCls = `qq-mock-mbtn${isOpen ? ' active' : ''}${it.type === 'switch' && swOn ? ' on' : ''}`;
+      if (entry.el.className !== nextCls) entry.el.className = nextCls;
       const changed = entry.sig !== sig;
       if (changed) {
         entry.sig = sig;
-        entry.el.textContent = text;
+        setTextIfChanged(entry.el, text);
         entry.el.onclick = () => {
           if (it.type === 'menu') {
             previewOpenGroupUid = previewOpenGroupUid === uid ? '' : uid;
@@ -3499,10 +4054,11 @@ function syncPreview(changedUid?: string): void {
             previewOpenGroupUid = '';
             previewBubbleText = `发送指令：${it.send_message?.trim() || '/'}`;
           }
+          scrollChildIntoBox(dom.menuBar, entry!.el, 'x');
           syncPreview();
         };
       }
-      dom.menuBar.append(entry.el);
+      placeChildAt(dom.menuBar, entry.el, idx, 1);
       if (sameCtx && !still()) {
         if (isNew) {
           entry.el.animate(
@@ -3515,15 +4071,18 @@ function syncPreview(changedUid?: string): void {
           pulsePreviewNode(entry.el);
         } else if (changed || changedUid === uid) {
           pulsePreviewNode(entry.el);
-          if (changedUid === uid) entry.el.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
         }
       }
-    }
+      if (changedUid === uid) scrollTargetMenuEl = entry.el;
+    });
     if (sameCtx && !still() && barBeforeLeft.size) {
+      const barRect = dom.menuBar.getBoundingClientRect();
+      const barScroll = dom.menuBar.scrollLeft;
       for (const [uid, entry] of previewMenuNodes) {
         const prev = barBeforeLeft.get(uid);
         if (prev === undefined) continue;
-        const dx = prev - entry.el.getBoundingClientRect().left;
+        const cur = entry.el.getBoundingClientRect().left - barRect.left + barScroll;
+        const dx = prev - cur;
         if (Math.abs(dx) >= 1) {
           entry.el.animate([{ transform: `translate3d(${dx}px, 0, 0)` }, { transform: 'none' }], {
             duration: 230,
@@ -3532,6 +4091,9 @@ function syncPreview(changedUid?: string): void {
         }
       }
     }
+    if (sameCtx && scrollTargetMenuEl) {
+      scrollChildIntoBox(dom.menuBar, scrollTargetMenuEl, 'x');
+    }
   } else {
     if (activeSubmenuEl) closePreviewSubmenu(true);
     if (dom.bottomSlot.firstElementChild !== dom.groupInputBar) {
@@ -3539,8 +4101,9 @@ function syncPreview(changedUid?: string): void {
     }
   }
 
-  // 4. Smoothly update persistent quota meter bars (CSS width transition glides cleanly)
-  dom.menuMeter.row.hidden = isGroup;
+  // 4. Smoothly update persistent quota meter bars (CSS grid collapse + width transition)
+  dom.menuMeterWrap.classList.toggle('collapsed', isGroup);
+  dom.menuMeterWrap.setAttribute('aria-hidden', String(isGroup));
   if (!isGroup) updateMeterDom(dom.menuMeter, '好友一级菜单', menuItems.length, limits.menu.maxItems);
   updateMeterDom(
     dom.panelMeter,
@@ -3549,7 +4112,10 @@ function syncPreview(changedUid?: string): void {
     limits.panel.maxItems,
   );
   updateMeterDom(dom.totalMeter, 'QQ 已同步面板配额', remotePanelTotal, limits.panel.maxTotalPanels);
-  dom.metersNote.textContent = `网关本地已保存 ${localMenus.length} 套自定义菜单方案、${localPanelCount()} 个指令面板；可自由切换并一键同步到 QQ。`;
+  setTextIfChanged(
+    dom.metersNote,
+    `网关本地已保存 ${localMenus.length} 套自定义菜单方案、${localPanelCount()} 个指令面板；可自由切换并一键同步到 QQ。`,
+  );
 }
 
 function renderWorkspace(): void {
@@ -3617,9 +4183,12 @@ export function initMenu(root: HTMLElement): void {
     h('div', { class: 'scroll' }, h('div', { class: 'menu-layout' }, sceneBarEl, workspaceEl)),
   );
   on('page', () => {
-    if (app.page === 'menu' && inHost) {
-      void refreshChats();
-      if (!loadedOnce) void fetchRemote(true);
+    if (app.page === 'menu') {
+      requestAnimationFrame(() => positionSceneLens(true));
+      if (inHost) {
+        void refreshChats();
+        if (!loadedOnce) void fetchRemote(true);
+      }
     }
   });
   on('chats', () => {

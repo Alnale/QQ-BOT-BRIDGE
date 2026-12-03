@@ -5098,14 +5098,34 @@ button.backend-row.ok.just-set {
   color: var(--warn);
 }
 
-/* Scene selector cards — positioned container so glitch beam & shards render natively across cards */
+/* Scene selector cards — persistent cards with sliding liquid-glass lens & chromatic glitch beam */
 .menu-scenes {
   position: relative;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
+.menu-scene-lens {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  border-radius: var(--r-panel);
+  pointer-events: none;
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim),
+    inset 0 0 0 1.5px var(--accent),
+    0 0 0 4px var(--accent-weak);
+  opacity: 0;
+  will-change: transform, width, height;
+  transition: opacity 0.2s var(--ease-out);
+}
+.menu-scene-lens.ready {
+  opacity: 1;
+}
 button.menu-scene-card {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -5125,17 +5145,20 @@ button.menu-scene-card {
   white-space: normal;
   line-height: 1.4;
   cursor: pointer;
-  transition: background-color 0.25s, box-shadow 0.3s var(--ease-out), transform 0.35s var(--spring);
+  transition: background-color 0.25s var(--ease-out), box-shadow 0.28s var(--ease-out), transform 0.32s var(--spring);
 }
-button.menu-scene-card:hover:not(:disabled) {
+button.menu-scene-card:not(.active):hover:not(:disabled) {
   background: var(--glass-hi);
   transform: translateY(-1px);
 }
 button.menu-scene-card:active:not(:disabled) {
-  transform: scale(0.99);
+  transform: scale(0.992);
 }
 button.menu-scene-card.active {
   background: var(--glass-hi);
+  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-lift);
+}
+.menu-scenes:not(.has-lens) button.menu-scene-card.active {
   box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-weak), var(--glass-shadow);
 }
 .menu-scene-head {
@@ -5218,10 +5241,23 @@ button.menu-scene-card.active .menu-scene-tag {
   align-items: start;
 }
 .menu-editor-col {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+}
+.menu-scene-leaving {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 .menu-preview-col {
   position: sticky;
@@ -5809,6 +5845,10 @@ button.qq-mock-cmd:hover:not(:disabled) {
   width: 100%;
 }
 .qq-mock-cmd-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font: 600 12.5px/1.3 var(--sans);
   color: var(--ink);
 }
@@ -5817,9 +5857,12 @@ button.qq-mock-cmd:hover:not(:disabled) {
   font: 400 11px/1.4 var(--sans);
 }
 .qq-mock-badge {
+  flex: none;
+  white-space: nowrap;
   padding: 1px 6px;
   border-radius: 999px;
   font: 600 10px/1.3 var(--sans);
+  transform-origin: left center;
 }
 .qq-mock-badge.admin {
   background: var(--warn-weak);
@@ -5850,14 +5893,16 @@ button.qq-mock-cmd:hover:not(:disabled) {
   color: var(--ink-3);
 }
 .qq-mock-submenu-slot {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  will-change: height, opacity;
 }
 .qq-mock-submenu-slot:empty {
   display: none;
 }
 .qq-mock-submenu {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -5866,6 +5911,19 @@ button.qq-mock-cmd:hover:not(:disabled) {
   background: var(--glass-hi);
   box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--accent-ring), var(--glass-lift);
   transform-origin: center bottom;
+  overflow: hidden;
+  will-change: height, transform, opacity;
+}
+.qq-mock-submenu-leaving {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 .qq-mock-submenu-items {
   display: flex;
@@ -5921,6 +5979,7 @@ button.qq-mock-subbtn:hover:not(:disabled) {
   border-top: 1px solid var(--line);
   background: var(--fill);
   overflow-x: auto;
+  scrollbar-width: thin;
 }
 button.qq-mock-mbtn {
   flex: none;
@@ -5931,11 +5990,22 @@ button.qq-mock-mbtn {
   box-shadow: inset 0 0 0 1px var(--line-2);
   color: var(--ink);
   font: 500 12px/1 var(--sans);
+  transition:
+    background-color 0.2s var(--ease-out),
+    box-shadow 0.24s var(--ease-out),
+    color 0.2s var(--ease-out),
+    transform 0.24s var(--spring);
+}
+button.qq-mock-mbtn:hover:not(:disabled):not(.active) {
+  background: var(--glass-hi);
+}
+button.qq-mock-mbtn:active:not(:disabled) {
+  transform: scale(0.95);
 }
 button.qq-mock-mbtn.active,
 button.qq-mock-mbtn.on {
   background: var(--accent-weak);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow: inset 0 0 0 1.25px var(--accent), 0 0 0 3px var(--accent-weak);
   color: var(--accent);
 }
 .qq-mock-inputbar {
@@ -5966,6 +6036,25 @@ button.qq-mock-mbtn.on {
 .menu-meters-title {
   font: 650 13px/1.3 var(--sans);
   color: var(--ink);
+}
+.menu-meter-wrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 0.28s var(--ease-out),
+    opacity 0.22s var(--ease-out),
+    margin-bottom 0.28s var(--ease-out);
+}
+.menu-meter-wrap > .menu-meter {
+  overflow: hidden;
+  min-height: 0;
+}
+.menu-meter-wrap.collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-bottom: -10px;
+  pointer-events: none;
 }
 .menu-meter {
   display: flex;
@@ -6164,7 +6253,9 @@ body.menu-sorting * {
   .qq-mock-synced {
     animation: none !important;
   }
+  .menu-meter-wrap,
   .menu-meter-fill,
+  .menu-scene-lens,
   .menu-item-card.dragging,
   .menu-item-card.menu-draggable,
   .menu-drag-handle,
@@ -6172,6 +6263,7 @@ body.menu-sorting * {
   .menu-grip-dots,
   .menu-dropdown-caret,
   button.menu-scene-card,
+  button.qq-mock-mbtn,
   button.menu-pill,
   button.menu-chat-chip,
   .menu-switch-track,
